@@ -19,7 +19,7 @@ set -euo pipefail
 # you leave that screen.
 
 PKG="com.app.localjarviscoach"
-LATEST_APK="https://expo.dev/artifacts/eas/MQ2ZSL5P-adWcMUIyou29eYT93JyTMOFCBsWmisQnwg.apk"
+LATEST_APK="https://expo.dev/artifacts/eas/Nz7TTQ078zqlM-NlE8knfsVEzAS5NlAmos8NqK8HFVY.apk"
 APK_URL="${1:-$LATEST_APK}"
 # The brain: whichever one is already on the phone is kept. With none, the
 # 4B (2.5 GB) is downloaded once. The 8B is only ever the owner's explicit choice.
@@ -65,7 +65,17 @@ connected || { echo "FAIL: not connected to Wireless debugging. Turn it off and 
 ok "connected"
 
 step "Installing JARVIS (keeps your data)"
-curl -fL --retry 3 -o "$WORK/jarvis.apk" "$APK_URL"
+# Test-build links expire after 14 days. So the app is also kept on the phone
+# (Download/JARVIS/JARVIS-latest.apk) and used when the link is dead.
+SAVED_APK="/sdcard/Download/JARVIS/JARVIS-latest.apk"
+if ! curl -fL --retry 3 -o "$WORK/jarvis.apk" "$APK_URL"; then
+  echo "  The download link has expired. Trying the copy saved on this phone..."
+  if adb shell "test -f $SAVED_APK" 2>/dev/null; then
+    adb pull "$SAVED_APK" "$WORK/jarvis.apk" >/dev/null && ok "using the saved copy"
+  else
+    echo "FAIL: link expired and no saved copy. Ask Claude for a fresh link."; exit 7
+  fi
+fi
 # Prove the download is a real JARVIS before installing it: the brain's native
 # libraries must be inside, or the app would install but never think.
 command -v unzip >/dev/null 2>&1 || pkg install -y unzip
@@ -74,6 +84,7 @@ libs=$(unzip -l "$WORK/jarvis.apk" | awk '{print $4}')
 for want in "lib/arm64-v8a/librnllama" "lib/arm64-v8a/libreact-native-audio-api" "assets/index.android.bundle"; do
   if echo "$libs" | grep -q "^$want"; then ok "APK contains $want"; else echo "FAIL: APK is missing $want — do not install it, tell Claude."; exit 8; fi
 done
+adb shell mkdir -p /sdcard/Download/JARVIS 2>/dev/null; adb push "$WORK/jarvis.apk" "$SAVED_APK" >/dev/null 2>&1 && ok "kept a copy: Download/JARVIS/JARVIS-latest.apk"
 echo "$libs" | grep "^lib/arm64-v8a/librnllama" | sed 's/^/        /'
 # The Core's drawing and animation engines (Skia, Reanimated). Reported, not
 # required: the names come from their build files and were not seen in an APK yet.
