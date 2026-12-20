@@ -6,6 +6,9 @@ import { HudDrawer } from '@/components/HudDrawer';
 import { JarvisOrb } from '@/components/JarvisOrb';
 import { DashboardClock } from '@/components/DashboardClock';
 import { FirstRunCard, HistoryList, QrView, Sheet, type HistoryItem } from '@/components/CoreSheets';
+import { BrainSetupCard } from '@/components/BrainSetupCard';
+import { ConversationOverlay } from '@/components/ConversationOverlay';
+import { actionLine, clipForScreen, openingGreeting } from '@/lib/hud/jarvisStrip';
 import { CameraPage } from '@/components/CameraPage';
 import { colors } from '@/components/theme';
 import { useJarvis, type AnswerSource } from '@/context/JarvisContext';
@@ -113,6 +116,9 @@ export default function JarvisHud() {
   // The orb page, or the live camera page with JARVIS in the corner.
   const [page, setPage] = useState<HudPage>('orb');
   const greetedRef = useRef(false);
+  const [greetingVisible, setGreetingVisible] = useState(true);
+  const [brainLater, setBrainLater] = useState(false);
+  const [actionNote, setActionNote] = useState<string>();
   // Set when an answer has been spoken in hands-free mode: once the voice
   // finishes, the owner can reply for a few seconds without the wake word.
   const followUpRef = useRef(false);
@@ -355,6 +361,7 @@ export default function JarvisHud() {
     // Every command is its own turn: what was heard before must not linger.
     voice.clearTranscript();
     setResponse('');
+    setActionNote(undefined);
     setAnswerSource(undefined);
 
     const epoch = (speechEpochRef.current += 1);
@@ -459,6 +466,9 @@ export default function JarvisHud() {
       if (extra.qr) setSheet('menu');
       setResponse(result.text);
       setAnswerSource(result.source);
+      if (route && result.source === 'tool') {
+        setActionNote(actionLine(route.call.tool, profileFor(route.call.tool).outcome, arabic ? 'ar' : 'en'));
+      }
       setHistory((items) =>
         [
           ...items,
@@ -741,6 +751,12 @@ export default function JarvisHud() {
   useEffect(() => {
     recordLive('state', hud.state, { headline: hud.headline });
   }, [hud.state, hud.headline]);
+
+  // The opening greeting stays for a few seconds, then fades into the status line.
+  useEffect(() => {
+    const timer = setTimeout(() => setGreetingVisible(false), 7000);
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => {
     recordLive('brain', jarvis.modelState.status, {
       model: jarvis.modelState.modelName ?? null,
@@ -885,13 +901,16 @@ export default function JarvisHud() {
       </Pressable>
     ) : null;
 
+  // No smart brain yet: one paste away, and the Core lifts to make room for it.
+  const showBrainCard = Boolean(jarvis.settings.coreHintSeen) && !jarvis.cloudReady && !brainLater && !response && !busy && page !== 'camera';
+
   return (
     <SafeAreaView style={styles.screen}>
       {/* The main layer: the Core and nothing else. */}
       {page === 'camera' ? (
         <CameraPage state={hud.state} level={voice.level} onOrbPress={toggleVoice} arabic={arabic} />
       ) : (
-        <View style={styles.stage}>
+        <View style={[styles.stage, showBrainCard && styles.stageWithCard]}>
           <JarvisOrb
             state={hud.state}
             level={voice.level}
@@ -910,6 +929,16 @@ export default function JarvisHud() {
             transcribing={voice.state === 'TRANSCRIBING'}
             throttled={(jarvis.powerReading?.state.thermalStatus ?? 0) >= 2}
           />
+          <ConversationOverlay
+            status={hud.headline}
+            greeting={openingGreeting(new Date().getHours(), arabic ? 'ar' : 'en')}
+            greetingVisible={greetingVisible && !response && !voice.transcript && !busy}
+            heard={voice.transcript || (busy || response ? input : undefined) || undefined}
+            reply={response ? clipForScreen(response) : undefined}
+            action={actionNote}
+            source={answerSource ? describeSource(answerSource, arabic) : undefined}
+            arabic={arabic}
+          />
           {jarvis.settings.coreLabels ? (
             <Row>
               <Button title={arabic ? 'القائمة' : 'Menu'} onPress={() => setSheet('menu')} />
@@ -918,6 +947,12 @@ export default function JarvisHud() {
           ) : null}
         </View>
       )}
+
+      {showBrainCard ? (
+        <View style={styles.brainCardDock}>
+          <BrainSetupCard arabic={arabic} onLater={() => setBrainLater(true)} />
+        </View>
+      ) : null}
 
       {/* Privacy indicator, not decoration: the live test link is streaming. */}
       {live ? (
@@ -1072,6 +1107,8 @@ export default function JarvisHud() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#030406' },
   stage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 },
+  stageWithCard: { paddingBottom: 250 },
+  brainCardDock: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   liveDot: { position: 'absolute', top: 44, left: 18, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.bad },
   edge: { position: 'absolute', top: 80, bottom: 80, width: 24 },
   edgeEnd: { right: 0 },

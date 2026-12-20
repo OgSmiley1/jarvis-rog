@@ -50,7 +50,7 @@ describe('every agreed feature is in the build', () => {
     expect(routeDeterministicTool(text)?.call.tool).toBe(tool);
   });
 
-  it('the Core is the Skia LED face, guarded, and the main screen holds only it', () => {
+  it('the Core is the Skia LED face, guarded; the main screen is the Core plus a read-only conversation strip', () => {
     const orb = read('components/JarvisOrb.tsx');
     expect(orb).toMatch(/from '@shopify\/react-native-skia'/);
     expect(orb).toMatch(/<CoreErrorBoundary/);
@@ -63,6 +63,15 @@ describe('every agreed feature is in the build', () => {
     expect(hud).toMatch(/FirstRunCard/);
     // No tab bar, page bar or grid backdrop on the main layer any more.
     expect(hud).not.toMatch(/<PageBar|<HudBackdrop|Tabs/);
+    // The words around the Core never intercept a tap meant for the Core.
+    expect(hud).toMatch(/<ConversationOverlay/);
+    expect(read('components/ConversationOverlay.tsx')).toMatch(/pointerEvents="none"/);
+    // A smarter brain is one paste away from the main screen, and the key is kept in the keystore.
+    expect(hud).toMatch(/<BrainSetupCard/);
+    const card = read('components/BrainSetupCard.tsx');
+    expect(card).toMatch(/saveCloudKey/);
+    expect(card).toMatch(/cloudFirst: true/);
+    expect(card).not.toMatch(/AsyncStorage|SQLite|console\./);
   });
 
   it('the voice loop keeps its guarantees', () => {
