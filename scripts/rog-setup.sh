@@ -19,7 +19,7 @@ set -euo pipefail
 # you leave that screen.
 
 PKG="com.app.localjarviscoach"
-LATEST_APK="https://expo.dev/artifacts/eas/Nz7TTQ078zqlM-NlE8knfsVEzAS5NlAmos8NqK8HFVY.apk"
+LATEST_APK="https://expo.dev/artifacts/eas/wEG8pwuYEInSFEf5fM79H1uZ4Sv4H2rlHeSH5xb9IwY.apk"
 APK_URL="${1:-$LATEST_APK}"
 # The brain: whichever one is already on the phone is kept. With none, the
 # 4B (2.5 GB) is downloaded once. The 8B is only ever the owner's explicit choice.
