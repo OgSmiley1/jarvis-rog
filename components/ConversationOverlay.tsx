@@ -24,11 +24,13 @@ export interface ConversationOverlayProps {
   action?: string;
   /** Where the answer came from, e.g. "Via Groq". */
   source?: string;
+  /** How long until the first word, e.g. "1.1 s to first word". */
+  speed?: string;
   arabic: boolean;
 }
 
 export function ConversationOverlay(props: ConversationOverlayProps) {
-  const { status, greeting, greetingVisible, heard, reply, action, source, arabic } = props;
+  const { status, greeting, greetingVisible, heard, reply, action, source, speed, arabic } = props;
   const greetOpacity = useRef(new Animated.Value(0)).current;
   const talkOpacity = useRef(new Animated.Value(0)).current;
   const hasTalk = Boolean(heard || reply || action);
@@ -60,10 +62,11 @@ export function ConversationOverlay(props: ConversationOverlayProps) {
             {reply}
           </Text>
         ) : null}
-        {action || source ? (
+        {action || source || speed ? (
           <View style={styles.chips}>
             {action ? <Text style={styles.chip}>{action}</Text> : null}
             {source ? <Text style={[styles.chip, styles.chipMuted]}>{source}</Text> : null}
+            {speed ? <Text style={[styles.chip, styles.chipMuted]}>{speed}</Text> : null}
           </View>
         ) : null}
       </Animated.View>

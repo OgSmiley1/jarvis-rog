@@ -57,6 +57,11 @@ export interface JarvisSettings {
    * Off (default): the cloud only answers when no local brain is loaded.
    */
   cloudFirst?: boolean;
+  /** The owner's own computer (Tailscale or home network): a chat URL from parseHomeBrainUrl. */
+  homeBrainUrl?: string;
+  homeBrainModel?: string;
+  /** Keep the microphone open between turns, with a long follow-up window. Default on. */
+  conversationMode?: boolean;
   /** Also use providers whose free tier may train on prompts (Gemini). Off by default. */
   cloudAllowTraining?: boolean;
   /**

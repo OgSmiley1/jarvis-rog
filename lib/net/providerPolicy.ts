@@ -13,7 +13,7 @@
  * service is up — only what it costs and what it is allowed to do.
  */
 
-export type RouteClass = 'local' | 'verified-free-with-limits' | 'user-pays' | 'paid' | 'unknown';
+export type RouteClass = 'local' | 'owner-hosted' | 'verified-free-with-limits' | 'user-pays' | 'paid' | 'unknown';
 
 export interface ProviderEntry {
   id: string;
@@ -117,6 +117,14 @@ export const PROVIDERS: Record<string, ProviderEntry> = {
     id: 'termux', name: 'Termux bridge (this phone)', class: 'local', host: '127.0.0.1:8765',
     termsUrl: 'https://termux.dev/', checked: CHECKED, auth: 'account',
     limits: 'Loopback only; never leaves the phone', fallback: 'Android intents',
+  },
+  // The owner's own computer over Tailscale or the home network. The address
+  // is the owner's and is restricted to private ranges (lib/online/homeBrain.ts);
+  // nothing here is a third party, a quota or a bill. Refused in Local only.
+  home: {
+    id: 'home', name: 'Home brain (your own computer)', class: 'owner-hosted', host: 'owner network',
+    termsUrl: 'https://tailscale.com/kb/', checked: CHECKED, auth: 'none',
+    limits: 'Whatever your own computer can run; private addresses only', fallback: 'Cloud providers, then the phone',
   },
   libretranslate: {
     id: 'libretranslate', name: 'LibreTranslate public instance', class: 'unknown', host: 'libretranslate.com',

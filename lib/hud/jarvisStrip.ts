@@ -40,3 +40,9 @@ export function detectProviderFromKey(key: string): 'groq' | 'cerebras' | 'gemin
   if (/^AIza[0-9A-Za-z_-]{30,}$/.test(clean)) return 'gemini';
   return null;
 }
+
+/** "1.1 s to first word": the speed meter, so tuning uses real numbers, not guesses. */
+export function formatFirstWord(ms: number, lang: Lang): string {
+  const seconds = (Math.max(0, ms) / 1000).toFixed(1);
+  return lang === 'ar' ? `${seconds} ث حتى أول كلمة` : `${seconds} s to first word`;
+}

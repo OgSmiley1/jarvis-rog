@@ -74,6 +74,21 @@ describe('every agreed feature is in the build', () => {
     expect(card).not.toMatch(/AsyncStorage|SQLite|console\./);
   });
 
+  it('the conversation upgrades stay wired: streamed replies, home brain, conversation mode, speed meter', () => {
+    const ctx = read('context/JarvisContext.tsx');
+    expect(ctx).toMatch(/from 'expo\/fetch'/);
+    expect(ctx).toMatch(/onDelta:/);
+    expect(ctx).toMatch(/home: homeBrain/);
+    expect(ctx).toMatch(/if \(!answer\.streamed\) onToken/);
+    const hud = read('components/JarvisHud.tsx');
+    expect(hud).toMatch(/followUpWindowMs\(/);
+    expect(hud).toMatch(/isConversationEnd\(/);
+    expect(hud).toMatch(/formatFirstWord\(/);
+    expect(read('app/(hud)/settings.tsx')).toMatch(/<HomeBrainCard/);
+    // The home brain only ever accepts private addresses.
+    expect(read('components/HomeBrainCard.tsx')).toMatch(/parseHomeBrainUrl/);
+  });
+
   it('the voice loop keeps its guarantees', () => {
     const hud = read('components/JarvisHud.tsx');
     expect(hud).toMatch(/session\.beginTurn/);

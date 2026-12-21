@@ -11,6 +11,7 @@ import { formatPerformance } from '@/lib/inference/performance';
 import { shortModelName } from '@/lib/hud/dashboard';
 import { describeVoices, previewVoice, setVoicePreference } from '@/lib/voice/voiceResponse';
 import { CloudBrainCard } from '@/components/CloudBrainCard';
+import { HomeBrainCard } from '@/components/HomeBrainCard';
 import { FloatingOrbCard } from '@/components/FloatingOrbCard';
 import { NeuralVoiceCard } from '@/components/NeuralVoiceCard';
 import { LiveTestCard } from '@/components/LiveTestCard';
@@ -236,6 +237,18 @@ export default function SettingsScreen() {
           download and hands-free on; if it cannot start, JARVIS keeps listening for “Jarvis” in speech.
         </AppText>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <AppText>{arabic ? 'وضع المحادثة' : 'Conversation mode'}</AppText>
+          <Switch
+            value={jarvis.settings.conversationMode !== false}
+            onValueChange={(value) => void jarvis.updateSettings({ conversationMode: value })}
+          />
+        </View>
+        <AppText muted>
+          {arabic
+            ? 'بعد كل رد يبقى المايك مفتوحًا ٢٥ ثانية دون كلمة التنبيه. قل «كفاية» أو “that’s all” لإنهاء المحادثة.'
+            : 'After every reply the mic stays open for 25 seconds with no wake word. Say “that’s all” or “good night” to end it.'}
+        </AppText>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <AppText>{arabic ? 'قاطع جارفيس بصوتك (تجريبي)' : 'Talk over JARVIS (beta)'}</AppText>
           <Switch
             value={Boolean(jarvis.settings.talkOverEnabled)}
@@ -419,6 +432,8 @@ export default function SettingsScreen() {
             </Row>
             <AppText muted>Current: {jarvis.settings.defaultMode}</AppText>
           </Card>
+
+          <HomeBrainCard />
 
           <CloudBrainCard />
 

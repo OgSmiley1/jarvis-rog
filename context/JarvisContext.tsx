@@ -54,14 +54,16 @@ import type { ToolRunContext } from '@/lib/tools/types';
 import { shortModelName } from '@/lib/hud/dashboard';
 import { AppState, Platform } from 'react-native';
 import { cloudPlan, cloudSeesPersonalContext } from '@/lib/online/cloudPlan';
-import { askCloud, providerById, type CloudProviderId, type FetchLike } from '@/lib/online/cloudBrain';
+import { fetch as streamingFetch } from 'expo/fetch';
+import { askCloud, providerById, type CloudProviderId, type CloudTargetId, type FetchLike } from '@/lib/online/cloudBrain';
+import { parseHomeBrainUrl } from '@/lib/online/homeBrain';
 import { clearCloudKey, cloudProvidersWithKeys, readCloudKeys, setCloudKey } from '@/lib/online/cloudKeys';
 
 /**
  * Which brain produced an answer. Shown on the HUD, so the owner always knows
  * whether a reply stayed on the phone or went to a cloud provider.
  */
-export type AnswerSource = 'local' | 'tool' | `cloud:${CloudProviderId}`;
+export type AnswerSource = 'local' | 'tool' | `cloud:${CloudTargetId}`;
 
 export interface AskOptions {
   spoken?: boolean;
@@ -377,9 +379,13 @@ export function JarvisProvider({ children }: PropsWithChildren) {
 
   // Ready means a provider that will actually be tried: a Gemini-only key does
   // nothing until the owner allows providers that train on prompts.
+  const homeBrain = useMemo(() => {
+    const address = settings.homeBrainUrl ? parseHomeBrainUrl(settings.homeBrainUrl) : null;
+    return address?.ok ? { endpoint: address.endpoint, model: settings.homeBrainModel?.trim() || 'llama3.2' } : undefined;
+  }, [settings.homeBrainUrl, settings.homeBrainModel]);
   const cloudReady =
     settings.cloudFallbackEnabled &&
-    cloudProviders.some((id) => Boolean(settings.cloudAllowTraining) || !providerById(id).trainsOnPrompts);
+    (Boolean(homeBrain) || cloudProviders.some((id) => Boolean(settings.cloudAllowTraining) || !providerById(id).trainsOnPrompts));
 
   useEffect(() => {
     // "System information" reports the brain as the app knows it right now.
@@ -627,7 +633,11 @@ export function JarvisProvider({ children }: PropsWithChildren) {
           models: settings.cloudModels,
           allowTraining: settings.cloudAllowTraining,
           localOnly: settings.localOnly,
-          fetchImpl: fetch as unknown as FetchLike,
+          // expo/fetch exposes the response as a stream, so speech can start
+          // while the model is still writing; plain fetch cannot do that.
+          fetchImpl: streamingFetch as unknown as FetchLike,
+          home: homeBrain,
+          onDelta: onToken ? (fragment) => onToken(fragment) : undefined,
           signal: abort.signal,
           deadlineAt: options.turn?.deadlineAt,
         });
@@ -638,7 +648,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
         if (abort.signal.aborted) throw new Error('TURN_CANCELLED');
         if (options.turn?.deadlineAt !== undefined && Date.now() >= options.turn.deadlineAt) throw new Error('TURN_DEADLINE');
         const cloudText = answer.text;
-        onToken?.(cloudText);
+        if (!answer.streamed) onToken?.(cloudText);
         setLastMetrics(answer.metrics);
         return { text: cloudText, metrics: answer.metrics, source: `cloud:${answer.provider}` as AnswerSource };
       } catch (error) {
@@ -668,6 +678,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     settings.cloudFirst,
     settings.cloudAllowTraining,
     settings.cloudModels,
+    homeBrain,
     settings.language,
     settings.ownerProfile,
   ]);

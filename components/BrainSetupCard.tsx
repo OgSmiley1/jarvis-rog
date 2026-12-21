@@ -4,7 +4,7 @@ import { colors } from '@/components/theme';
 import { useJarvis } from '@/context/JarvisContext';
 import { detectProviderFromKey } from '@/lib/hud/jarvisStrip';
 import { buildMessages } from '@/lib/inference/promptBuilder';
-import { askCloud, providerById, type FetchLike } from '@/lib/online/cloudBrain';
+import { askCloud, providerById, targetName, type FetchLike } from '@/lib/online/cloudBrain';
 import { readCloudKeys } from '@/lib/online/cloudKeys';
 import { errorMessage, humanizeError } from '@/lib/utils/errors';
 
@@ -56,7 +56,7 @@ export function BrainSetupCard({ arabic, onLater }: { arabic: boolean; onLater: 
         fetchImpl: fetch as unknown as FetchLike,
       });
       setKey('');
-      setMessage(arabic ? `متصل عبر ${providerById(answer.provider).name}.` : `Connected through ${providerById(answer.provider).name}.`);
+      setMessage(arabic ? `متصل عبر ${targetName(answer.provider, true)}.` : `Connected through ${targetName(answer.provider)}.`);
     } catch (error) {
       setMessage(humanizeError(errorMessage(error)));
     } finally {

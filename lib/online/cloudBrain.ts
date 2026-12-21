@@ -1,4 +1,5 @@
-import { stripThinking } from '@/lib/voice/stripThinking';
+import { createThinkFilter, stripThinking } from '@/lib/voice/stripThinking';
+import { readChatStream, type ByteReader } from '@/lib/online/sseStream';
 import { INTELLIGENCE_MODES } from '@/lib/inference/intelligenceModes';
 import type { CompletionMessage, IntelligenceMode, RuntimeMetrics } from '@/lib/inference/types';
 
@@ -80,8 +81,11 @@ export const CLOUD_PROVIDERS: readonly CloudProvider[] = [
 export type CloudKeys = Partial<Record<CloudProviderId, string>>;
 export type CloudModels = Partial<Record<CloudProviderId, string>>;
 
+/** A cloud provider, or the owner's own computer reached over Tailscale or the home network. */
+export type CloudTargetId = CloudProviderId | 'home';
+
 export interface CloudAttempt {
-  provider: CloudProviderId;
+  provider: CloudTargetId;
   model: string;
   ok: boolean;
   ms: number;
@@ -90,7 +94,9 @@ export interface CloudAttempt {
 
 export interface CloudAnswer {
   text: string;
-  provider: CloudProviderId;
+  provider: CloudTargetId;
+  /** True when the words were already delivered through `onDelta` as they arrived. */
+  streamed: boolean;
   model: string;
   attempts: CloudAttempt[];
   metrics: RuntimeMetrics;
@@ -101,7 +107,7 @@ export type FetchLike = (url: string, init: {
   headers: Record<string, string>;
   body: string;
   signal?: AbortSignal;
-}) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+}) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; body?: { getReader(): ByteReader } | null }>;
 
 export class CloudBrainUnavailableError extends Error {
   readonly attempts: CloudAttempt[];
@@ -123,6 +129,12 @@ export function providerById(id: CloudProviderId): CloudProvider {
   return provider;
 }
 
+/** A name the owner recognises, for the status chip and the test result. */
+export function targetName(id: CloudTargetId, arabic = false): string {
+  if (id === 'home') return arabic ? 'حاسوبك المنزلي' : 'your home computer';
+  return providerById(id).name;
+}
+
 /**
  * Providers that can actually be tried: in order, with a key, and — unless
  * the owner allowed it — only those whose free tier does not train on prompts.
@@ -133,7 +145,7 @@ export function usableProviders(keys: CloudKeys, allowTraining = false): CloudPr
   );
 }
 
-export function buildChatBody(model: string, messages: CompletionMessage[], mode: IntelligenceMode): Record<string, unknown> {
+export function buildChatBody(model: string, messages: CompletionMessage[], mode: IntelligenceMode, stream = false): Record<string, unknown> {
   const config = INTELLIGENCE_MODES[mode];
   return {
     model,
@@ -141,7 +153,7 @@ export function buildChatBody(model: string, messages: CompletionMessage[], mode
     max_tokens: config.maxTokens,
     temperature: config.temperature,
     top_p: config.topP,
-    stream: false,
+    stream,
   };
 }
 
@@ -176,6 +188,21 @@ export function describeHttpFailure(status: number): string {
   return `HTTP ${status}`;
 }
 
+/** The owner's own computer: tried first when set (fast, private, free). */
+export interface HomeBrainConfig {
+  /** A full OpenAI-compatible chat URL, from parseHomeBrainUrl. */
+  endpoint: string;
+  model: string;
+  key?: string;
+}
+
+interface CloudTarget {
+  id: CloudTargetId;
+  endpoint: string;
+  model: string;
+  key?: string;
+}
+
 export interface AskCloudInput {
   messages: CompletionMessage[];
   mode: IntelligenceMode;
@@ -188,10 +215,31 @@ export interface AskCloudInput {
   localOnly?: boolean;
   /** Include providers whose free tier may train on prompts (Gemini). Default false. */
   allowTraining?: boolean;
+  /** The owner's own computer. Tried before any cloud provider. */
+  home?: HomeBrainConfig;
+  /**
+   * When set, the reply is streamed and each safe fragment (reasoning removed)
+   * is passed here as it arrives, so speech can begin before the answer ends.
+   */
+  onDelta?: (fragment: string) => void;
   /** Cancellation and total deadline from the owning voice turn. */
   signal?: AbortSignal;
   deadlineAt?: number;
   now?: () => number;
+}
+
+function targetsFor(input: AskCloudInput): CloudTarget[] {
+  const targets: CloudTarget[] = [];
+  if (input.home) targets.push({ id: 'home', endpoint: input.home.endpoint, model: input.home.model.trim() || 'llama3.2', key: input.home.key?.trim() || undefined });
+  for (const provider of usableProviders(input.keys, input.allowTraining)) {
+    targets.push({
+      id: provider.id,
+      endpoint: provider.endpoint,
+      model: input.models?.[provider.id]?.trim() || provider.defaultModel,
+      key: input.keys[provider.id]!.trim(),
+    });
+  }
+  return targets;
 }
 
 export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
@@ -206,17 +254,16 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
   };
   assertActive();
 
-  for (const provider of usableProviders(input.keys, input.allowTraining)) {
+  for (const target of targetsFor(input)) {
     assertActive();
     // The zero-cost policy has the last word on every provider, every call.
-    const decision = checkProvider(provider.id, { strict: true, allowTraining: input.allowTraining, localOnly: input.localOnly });
-    recordPolicy(provider.id, decision.allowed);
+    const decision = checkProvider(target.id, { strict: true, allowTraining: input.allowTraining, localOnly: input.localOnly });
+    recordPolicy(target.id, decision.allowed);
     if (!decision.allowed) {
-      attempts.push({ provider: provider.id, model: '', ok: false, error: decision.reason, ms: 0 });
+      attempts.push({ provider: target.id, model: '', ok: false, error: decision.reason, ms: 0 });
       continue;
     }
-    const model = input.models?.[provider.id]?.trim() || provider.defaultModel;
-    const key = input.keys[provider.id]!.trim();
+    const { model } = target;
     const attemptStartedAt = now();
     const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -227,6 +274,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
       rejectCancelled(Object.assign(new Error('TURN_CANCELLED'), { name: 'AbortError' }));
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
+    let streamReader: ByteReader | undefined;
 
     try {
       assertActive();
@@ -240,13 +288,13 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
       });
 
       const response = await Promise.race([
-        input.fetchImpl(provider.endpoint, {
+        input.fetchImpl(target.endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
+            ...(target.key ? { Authorization: `Bearer ${target.key}` } : {}),
           },
-          body: JSON.stringify(buildChatBody(model, input.messages, input.mode)),
+          body: JSON.stringify(buildChatBody(model, input.messages, input.mode, Boolean(input.onDelta))),
           signal: controller?.signal,
         }),
         timeout,
@@ -254,14 +302,45 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
       ]);
 
       if (!response.ok) throw new Error(describeHttpFailure(response.status));
-      const text = extractText(await Promise.race([response.text(), timeout, cancelled]));
+
+      let text: string;
+      let streamed = false;
+      const reader = input.onDelta ? response.body?.getReader?.() : undefined;
+      if (reader && input.onDelta) {
+        // Streamed: speak while the model is still writing. Reasoning is
+        // filtered fragment by fragment, so none of it is ever spoken.
+        streamReader = reader;
+        const filter = createThinkFilter();
+        let raw = '';
+        let delivered = false;
+        const emit = (safe: string) => {
+          if (!safe) return;
+          delivered = true;
+          input.onDelta!(safe);
+        };
+        try {
+          await Promise.race([readChatStream(reader, (fragment) => { raw += fragment; emit(filter.push(fragment)); }), timeout, cancelled]);
+          emit(filter.end());
+        } catch (error) {
+          const stopped = error instanceof Error && (error.message === 'TURN_CANCELLED' || error.message === 'TURN_DEADLINE');
+          // Words already spoken cannot be taken back, and a second provider
+          // would repeat them: a cut-off reply is kept as the answer.
+          if (stopped || !delivered) throw error;
+        }
+        text = stripThinking(raw);
+        if (!text) throw new Error('empty reply');
+        streamed = true;
+      } else {
+        text = extractText(await Promise.race([response.text(), timeout, cancelled]));
+      }
       assertActive();
       const ms = now() - attemptStartedAt;
-      attempts.push({ provider: provider.id, model, ok: true, ms });
+      attempts.push({ provider: target.id, model, ok: true, ms });
 
       return {
         text,
-        provider: provider.id,
+        provider: target.id,
+        streamed,
         model,
         attempts,
         metrics: { totalMs: now() - startedAt },
@@ -270,7 +349,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
       assertActive();
       if (error instanceof Error && error.message === 'TURN_DEADLINE') throw error;
       attempts.push({
-        provider: provider.id,
+        provider: target.id,
         model,
         ok: false,
         ms: now() - attemptStartedAt,
@@ -279,6 +358,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
     } finally {
       if (timer) clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
+      void streamReader?.cancel?.().catch(() => undefined);
     }
   }
 

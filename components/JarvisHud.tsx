@@ -8,11 +8,12 @@ import { DashboardClock } from '@/components/DashboardClock';
 import { FirstRunCard, HistoryList, QrView, Sheet, type HistoryItem } from '@/components/CoreSheets';
 import { BrainSetupCard } from '@/components/BrainSetupCard';
 import { ConversationOverlay } from '@/components/ConversationOverlay';
-import { actionLine, clipForScreen, openingGreeting } from '@/lib/hud/jarvisStrip';
+import { actionLine, clipForScreen, formatFirstWord, openingGreeting } from '@/lib/hud/jarvisStrip';
+import { conversationEndReply, followUpWindowMs, isConversationEnd } from '@/lib/voice/conversationMode';
 import { CameraPage } from '@/components/CameraPage';
 import { colors } from '@/components/theme';
 import { useJarvis, type AnswerSource } from '@/context/JarvisContext';
-import { providerById } from '@/lib/online/cloudBrain';
+import { targetName } from '@/lib/online/cloudBrain';
 import type { CompletionMessage, IntelligenceMode } from '@/lib/inference/types';
 import { appendExchange } from '@/lib/hud/conversation';
 import { describeHud, orbTapStartsVoice } from '@/lib/hud/hudState';
@@ -81,9 +82,6 @@ function extrasFrom(data: unknown): ToolExtras {
 /** How long a weather/prayer answer stays the context for "and tomorrow?". */
 const FOLLOW_UP_LIVE_MS = 120_000;
 
-/** How long after JARVIS finishes speaking a reply is heard without the wake word. */
-const FOLLOW_UP_MS = 8_000;
-
 /**
  * The ambient HUD — JARVIS's only screen.
  *
@@ -119,6 +117,7 @@ export default function JarvisHud() {
   const [greetingVisible, setGreetingVisible] = useState(true);
   const [brainLater, setBrainLater] = useState(false);
   const [actionNote, setActionNote] = useState<string>();
+  const [firstWordMs, setFirstWordMs] = useState<number | null>(null);
   // Set when an answer has been spoken in hands-free mode: once the voice
   // finishes, the owner can reply for a few seconds without the wake word.
   const followUpRef = useRef(false);
@@ -649,6 +648,12 @@ export default function JarvisHud() {
 
     if (awakeUntilRef.current > Date.now()) {
       awakeUntilRef.current = 0;
+      // A short goodbye ends the conversation: the mic stops listening without
+      // the wake word until it is called again.
+      if (isConversationEnd(clean)) {
+        speakJarvis(conversationEndReply(jarvis.settings.language === 'ar' ? 'ar' : 'en'));
+        return;
+      }
       void runCommand(clean);
     }
   }
@@ -792,13 +797,15 @@ export default function JarvisHud() {
       timer.mark('turnEnd');
       recordTurn(timer);
       recordLive('latency', timer.scenario, timer.summary());
+      setFirstWordMs(timer.summary().endToFirstAudio ?? null);
     }
     if (!speaking && followUpRef.current) {
       followUpRef.current = false;
-      awakeUntilRef.current = Date.now() + FOLLOW_UP_MS;
-      recordLive('wake', 'follow-up window open', { ms: FOLLOW_UP_MS });
+      const windowMs = followUpWindowMs(jarvis.settings.conversationMode !== false);
+      awakeUntilRef.current = Date.now() + windowMs;
+      recordLive('wake', 'follow-up window open', { ms: windowMs });
     }
-  }, [speaking, session]);
+  }, [speaking, session, jarvis.settings.conversationMode]);
   const liveStatus = useSyncExternalStore(subscribeLiveStatus, getLiveStatus, getLiveStatus);
   const live = isLiveActive(liveStatus);
 
@@ -949,6 +956,7 @@ export default function JarvisHud() {
             reply={response ? clipForScreen(response) : undefined}
             action={actionNote}
             source={answerSource ? describeSource(answerSource, arabic) : undefined}
+            speed={firstWordMs !== null && response ? formatFirstWord(firstWordMs, arabic ? 'ar' : 'en') : undefined}
             arabic={arabic}
           />
           {jarvis.settings.coreLabels ? (
@@ -1162,6 +1170,7 @@ const styles = StyleSheet.create({
 function describeSource(source: AnswerSource, arabic: boolean): string {
   if (source === 'local') return arabic ? 'على الجهاز · لم يغادر الهاتف' : 'On-device · never left the phone';
   if (source === 'tool') return arabic ? 'أداة مدققة' : 'Audited tool';
-  const provider = providerById(source.slice('cloud:'.length) as Parameters<typeof providerById>[0]);
-  return arabic ? `عبر ${provider.name} · غادر الهاتف` : `Via ${provider.name} · left the phone`;
+  const target = source.slice('cloud:'.length) as Parameters<typeof targetName>[0];
+  if (target === 'home') return arabic ? 'عبر حاسوبك المنزلي · داخل شبكتك' : 'Via your home computer · stayed on your network';
+  return arabic ? `عبر ${targetName(target, true)} · غادر الهاتف` : `Via ${targetName(target)} · left the phone`;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionLine, clipForScreen, detectProviderFromKey, openingGreeting } from '@/lib/hud/jarvisStrip';
+import { actionLine, clipForScreen, detectProviderFromKey, formatFirstWord, openingGreeting } from '@/lib/hud/jarvisStrip';
 
 describe('openingGreeting', () => {
   it('greets by the time of day', () => {
@@ -46,5 +46,13 @@ describe('detectProviderFromKey', () => {
     expect(detectProviderFromKey('')).toBeNull();
     expect(detectProviderFromKey('sk-not-a-free-provider-key-1234567890')).toBeNull();
     expect(detectProviderFromKey('gsk_short')).toBeNull();
+  });
+});
+
+describe('formatFirstWord', () => {
+  it('shows the first-word time in seconds', () => {
+    expect(formatFirstWord(1140, 'en')).toBe('1.1 s to first word');
+    expect(formatFirstWord(-5, 'en')).toBe('0.0 s to first word');
+    expect(formatFirstWord(900, 'ar')).toContain('0.9');
   });
 });
