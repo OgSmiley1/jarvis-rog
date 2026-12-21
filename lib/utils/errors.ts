@@ -12,7 +12,7 @@ export function humanizeError(code: string): string {
   }
 
   const known: Record<string, string> = {
-    MODEL_NOT_LOADED: 'No brain is loaded yet — phone tools, timers and live info still work. Tap "Download JARVIS brain" on the main screen, or add a free cloud key in Settings.',
+    MODEL_NOT_LOADED: 'No brain is loaded yet — phone tools, timers and live info still work. Paste a free key in the card on the main screen for a fast brain, or download the offline brain from the menu.',
     TOOL_TIMEOUT: 'That took too long and was stopped. Nothing else is affected — try again.',
     TURN_DEADLINE: 'That request timed out. Please try again.',
     TURN_CANCELLED: 'Stopped.',

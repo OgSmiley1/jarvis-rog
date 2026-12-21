@@ -752,6 +752,20 @@ export default function JarvisHud() {
     recordLive('state', hud.state, { headline: hud.headline });
   }, [hud.state, hud.headline]);
 
+  // JARVIS says hello out loud once per launch, with the phone's own voice, so it
+  // speaks the moment it opens — no brain, key or download needed for that.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (openedRef.current || !(jarvis.settings.autoSpeak || jarvis.settings.handsFreeEnabled)) return;
+    const timer = setTimeout(() => {
+      if (openedRef.current || busyRef.current) return;
+      openedRef.current = true;
+      speakJarvis(openingGreeting(new Date().getHours(), jarvis.settings.language === 'ar' ? 'ar' : 'en'));
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jarvis.settings.autoSpeak, jarvis.settings.handsFreeEnabled]);
+
   // The opening greeting stays for a few seconds, then fades into the status line.
   useEffect(() => {
     const timer = setTimeout(() => setGreetingVisible(false), 7000);
@@ -846,8 +860,6 @@ export default function JarvisHud() {
     [arabic],
   );
 
-  const settingsNeedAttention = hud.needsBrain || (!jarvis.permanentStorage && Platform.OS === 'android');
-
   const storageBanner =
     !jarvis.permanentStorage && Platform.OS === 'android' ? (
       <Pressable
@@ -881,7 +893,7 @@ export default function JarvisHud() {
               ? arabic ? 'جارٍ تحميل العقل…' : 'Loading the brain…'
               : jarvis.modelState.status === 'error' && jarvis.settings.modelPath
                 ? arabic ? 'إعادة تحميل العقل' : 'Retry loading the brain'
-                : arabic ? 'تنزيل عقل JARVIS' : 'Download JARVIS brain'}
+                : arabic ? 'عقل دون إنترنت (اختياري) — تنزيل' : 'Offline brain (optional) — download'}
         </Text>
         <Text style={styles.brainSub}>
           {downloading
@@ -969,12 +981,7 @@ export default function JarvisHud() {
 
       {!jarvis.settings.coreHintSeen ? (
         <FirstRunCard rtl={arabic} onDismiss={() => void jarvis.updateSettings({ coreHintSeen: true })}>
-          {settingsNeedAttention ? (
-            <View style={styles.hintSetup}>
-              {storageBanner}
-              {brainBanner}
-            </View>
-          ) : null}
+          {storageBanner ? <View style={styles.hintSetup}>{storageBanner}</View> : null}
         </FirstRunCard>
       ) : null}
 
