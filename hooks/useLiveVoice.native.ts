@@ -58,6 +58,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
   const [transcript, setTranscript] = useState('');
   const finalizedRef = useRef('');
   const [error, setError] = useState<string | null>(null);
+  const [permissionBlocked, setPermissionBlocked] = useState(false);
   // Measured microphone level for the HUD ring. Held in a ref and published on
   // an interval: audio frames arrive every 100 ms, and re-rendering the tree
   // that often would compete with token streaming for the JS thread.
@@ -129,11 +130,14 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
       const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
       if (sessionRef.current !== session) return;
       if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        // After two refusals Android stops asking; only its settings page can allow it.
+        setPermissionBlocked(granted === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
         setError('Microphone permission denied.');
         setState('ERROR');
         return;
       }
 
+      setPermissionBlocked(false);
       if (Platform.Version >= 33) {
         try {
           await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
@@ -293,6 +297,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
     state,
     transcript,
     error,
+    /** Android will not show the microphone question again: open the app's settings. */
+    permissionBlocked,
     /** Measured microphone level, 0..1. Zero whenever no session is capturing. */
     level,
     isReady: model.isReady,

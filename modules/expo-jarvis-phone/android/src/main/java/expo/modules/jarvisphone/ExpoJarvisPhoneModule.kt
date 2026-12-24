@@ -1,17 +1,21 @@
 package expo.modules.jarvisphone
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.CallLog
 import android.provider.ContactsContract
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.File
 
 /**
  * What JARVIS can read and do on the phone, each behind its own Android
@@ -25,6 +29,40 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class ExpoJarvisPhoneModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ExpoJarvisPhone")
+
+    // Android's exit record has no Java stack, so keep the last one ourselves,
+    // then let the normal crash handling continue unchanged.
+    OnCreate {
+      val file = crashFile() ?: return@OnCreate
+      if (!handlerInstalled) {
+        handlerInstalled = true
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+          try {
+            file.writeText(System.currentTimeMillis().toString() + "\n" + error.stackTraceToString().take(12_000))
+          } catch (_: Throwable) {
+          }
+          previous?.uncaughtException(thread, error)
+        }
+      }
+    }
+
+    // How the previous run ended, from Android itself (API 30+).
+    Function("lastExit") {
+      val context = context() ?: return@Function null
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@Function null
+      val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+      val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+        .firstOrNull { it.processName == context.packageName } ?: return@Function null
+      mapOf(
+        "at" to exit.timestamp.toDouble(),
+        "reason" to exitReason(exit.reason),
+        "status" to exit.status,
+        "description" to (exit.description ?: ""),
+        "pssKb" to exit.pss.toDouble(),
+        "stack" to exitStack(exit),
+      )
+    }
 
     Function("hasPermission") { permission: String ->
       val context = context() ?: return@Function false
@@ -239,6 +277,52 @@ class ExpoJarvisPhoneModule : Module() {
     }
   }
 
+  private fun crashFile(): File? = context()?.let { File(it.filesDir, "last-java-crash.txt") }
+
+  private fun exitReason(reason: Int): String = when (reason) {
+    ApplicationExitInfo.REASON_CRASH -> "CRASH"
+    ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+    ApplicationExitInfo.REASON_ANR -> "ANR"
+    ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+    ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+    else -> "OTHER_$reason"
+  }
+
+  private fun exitStack(exit: ApplicationExitInfo): String {
+    if (exit.reason == ApplicationExitInfo.REASON_CRASH) {
+      val saved = try { crashFile()?.takeIf { it.isFile }?.readText() } catch (_: Exception) { null } ?: return ""
+      val at = saved.substringBefore('\n').toLongOrNull() ?: return ""
+      // Only the stack that belongs to this exit, not one from an older crash.
+      return if (kotlin.math.abs(exit.timestamp - at) < 60_000) saved.substringAfter('\n') else ""
+    }
+    if (exit.reason != ApplicationExitInfo.REASON_CRASH_NATIVE && exit.reason != ApplicationExitInfo.REASON_ANR) return ""
+    // A native tombstone is a protobuf: keep its readable parts (signal, abort
+    // message, library and function names), which is what names the culprit.
+    return try {
+      exit.traceInputStream?.use { stream ->
+        val buffer = ByteArray(262_144)
+        var size = 0
+        while (size < buffer.size) {
+          val read = stream.read(buffer, size, buffer.size - size)
+          if (read < 0) break
+          size += read
+        }
+        Regex("[\\x20-\\x7E]{5,}").findAll(String(buffer, 0, size, Charsets.ISO_8859_1))
+          .map { it.value }
+          .filter { it.contains("SIG") || it.contains("abort", true) || it.contains(".so") || it.contains("llama") || it.contains("ggml") || it.contains("audioapi") || it.contains("executorch") || it.startsWith("at ") }
+          .distinct()
+          .take(120)
+          .joinToString("\n")
+          .take(12_000)
+      } ?: ""
+    } catch (_: Exception) {
+      ""
+    }
+  }
+
   private fun context(): Context? = appContext.reactContext?.applicationContext
 
   private fun requireGranted(permission: String): Context {
@@ -260,5 +344,10 @@ class ExpoJarvisPhoneModule : Module() {
     } catch (_: IllegalArgumentException) {
       null
     }
+  }
+
+  private companion object {
+    // The process outlives a JS reload; one handler is enough.
+    var handlerInstalled = false
   }
 }

@@ -44,6 +44,11 @@ export interface CloudProvider {
    * "model not found" error rather than a silent failure.
    */
   defaultModel: string;
+  /**
+   * Tried next on the same key when a model is retired (400/404) or its own
+   * free allowance is used up (429; free limits are counted per model).
+   */
+  fallbackModels: readonly string[];
   /** Where the owner creates the free key. All three free tiers need no card. */
   keyUrl: string;
   /** True when the free tier may use prompts for training: skipped unless the owner allows it. */
@@ -55,7 +60,9 @@ export const CLOUD_PROVIDERS: readonly CloudProvider[] = [
     id: 'groq',
     name: 'Groq',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-    defaultModel: 'llama-3.3-70b-versatile',
+    // Llama 3.3 70B was shut down on Groq's free tier on 16 August 2026.
+    defaultModel: 'openai/gpt-oss-120b',
+    fallbackModels: ['openai/gpt-oss-20b'],
     keyUrl: 'https://console.groq.com/keys',
     trainsOnPrompts: false,
   },
@@ -63,7 +70,9 @@ export const CLOUD_PROVIDERS: readonly CloudProvider[] = [
     id: 'cerebras',
     name: 'Cerebras',
     endpoint: 'https://api.cerebras.ai/v1/chat/completions',
-    defaultModel: 'llama-3.3-70b',
+    // Cerebras retired Llama 3.3 70B too and names GPT OSS 120B as its successor.
+    defaultModel: 'gpt-oss-120b',
+    fallbackModels: [],
     keyUrl: 'https://cloud.cerebras.ai/',
     trainsOnPrompts: false,
   },
@@ -71,7 +80,9 @@ export const CLOUD_PROVIDERS: readonly CloudProvider[] = [
     id: 'gemini',
     name: 'Google Gemini',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    defaultModel: 'gemini-2.5-flash',
+    // Google's moving alias, so a retired version number cannot break it.
+    defaultModel: 'gemini-flash-latest',
+    fallbackModels: ['gemini-3.5-flash'],
     keyUrl: 'https://aistudio.google.com/apikey',
     // Google's free tier may use prompts to improve its products.
     trainsOnPrompts: true,
@@ -116,7 +127,7 @@ export class CloudBrainUnavailableError extends Error {
     super(
       attempts.length === 0
         ? 'CLOUD_NO_KEYS'
-        : `CLOUD_ALL_FAILED: ${attempts.map((attempt) => `${attempt.provider} (${attempt.error ?? 'failed'})`).join('; ')}`,
+        : `CLOUD_ALL_FAILED: ${[...new Set(attempts.map((attempt) => `${attempt.provider} (${attempt.error ?? 'failed'})`))].join('; ')}`,
     );
     this.name = 'CloudBrainUnavailableError';
     this.attempts = attempts;
@@ -147,10 +158,14 @@ export function usableProviders(keys: CloudKeys, allowTraining = false): CloudPr
 
 export function buildChatBody(model: string, messages: CompletionMessage[], mode: IntelligenceMode, stream = false): Record<string, unknown> {
   const config = INTELLIGENCE_MODES[mode];
+  // GPT OSS thinks before it answers and that thinking uses the same token
+  // budget: think briefly, and leave room so the spoken answer is not cut off.
+  const reasoning = /gpt-oss/.test(model);
   return {
     model,
     messages,
-    max_tokens: config.maxTokens,
+    max_tokens: config.maxTokens + (reasoning ? 768 : 0),
+    ...(reasoning ? { reasoning_effort: 'low' } : {}),
     temperature: config.temperature,
     top_p: config.topP,
     stream,
@@ -232,12 +247,12 @@ function targetsFor(input: AskCloudInput): CloudTarget[] {
   const targets: CloudTarget[] = [];
   if (input.home) targets.push({ id: 'home', endpoint: input.home.endpoint, model: input.home.model.trim() || 'llama3.2', key: input.home.key?.trim() || undefined });
   for (const provider of usableProviders(input.keys, input.allowTraining)) {
-    targets.push({
-      id: provider.id,
-      endpoint: provider.endpoint,
-      model: input.models?.[provider.id]?.trim() || provider.defaultModel,
-      key: input.keys[provider.id]!.trim(),
-    });
+    const chosen = input.models?.[provider.id]?.trim();
+    // A model the owner saved long ago may be retired, so the defaults follow it.
+    const models = new Set([chosen, provider.defaultModel, ...provider.fallbackModels].filter((model): model is string => Boolean(model)));
+    for (const model of models) {
+      targets.push({ id: provider.id, endpoint: provider.endpoint, model, key: input.keys[provider.id]!.trim() });
+    }
   }
   return targets;
 }
@@ -254,12 +269,16 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
   };
   assertActive();
 
+  // Providers whose problem is not the model: another model there won't help.
+  const givenUp = new Set<CloudTargetId>();
   for (const target of targetsFor(input)) {
     assertActive();
+    if (givenUp.has(target.id)) continue;
     // The zero-cost policy has the last word on every provider, every call.
     const decision = checkProvider(target.id, { strict: true, allowTraining: input.allowTraining, localOnly: input.localOnly });
     recordPolicy(target.id, decision.allowed);
     if (!decision.allowed) {
+      givenUp.add(target.id);
       attempts.push({ provider: target.id, model: '', ok: false, error: decision.reason, ms: 0 });
       continue;
     }
@@ -275,6 +294,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
     let streamReader: ByteReader | undefined;
+    let status = 0;
 
     try {
       assertActive();
@@ -301,6 +321,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
         cancelled,
       ]);
 
+      status = response.ok ? 200 : response.status;
       if (!response.ok) throw new Error(describeHttpFailure(response.status));
 
       let text: string;
@@ -348,6 +369,7 @@ export async function askCloud(input: AskCloudInput): Promise<CloudAnswer> {
     } catch (error) {
       assertActive();
       if (error instanceof Error && error.message === 'TURN_DEADLINE') throw error;
+      if (status !== 400 && status !== 404 && status !== 429) givenUp.add(target.id);
       attempts.push({
         provider: target.id,
         model,

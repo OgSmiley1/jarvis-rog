@@ -3,6 +3,7 @@ import { INTELLIGENCE_MODES } from './intelligenceModes';
 import { requireNonBlankCompletion } from './inferenceResponse';
 import { createThinkFilter, stripThinking } from '@/lib/voice/stripThinking';
 import { planRuntime, type DevicePowerState, type RuntimePlan } from './thermalPlan';
+import { guardLevel, guarded } from './crashGuard';
 import type { ModelRuntimeState, RunCompletionInput, RuntimeMetrics } from './types';
 
 let context: Awaited<ReturnType<typeof initLlama>> | null = null;
@@ -72,15 +73,28 @@ export async function loadLocalModel(
           ? `${plan.reason}; explicit runtime overrides applied`
           : plan.reason,
     };
-    context = await initLlama({
+    // After a crash inside the brain: the smallest, plainest settings.
+    const safe = guardLevel() > 0;
+    if (safe) {
+      appliedPlan.contextSize = Math.min(appliedPlan.contextSize, 2048);
+      appliedPlan.batchSize = Math.min(appliedPlan.batchSize, 128);
+      appliedPlan.threads = Math.min(appliedPlan.threads, 4);
+      appliedPlan.gpuLayers = 0;
+      appliedPlan.reason += '; safe mode after a crash';
+    }
+    context = await guarded('brain-load', () => initLlama({
       model: modelPath,
       n_ctx: appliedPlan.contextSize,
       n_batch: appliedPlan.batchSize,
       n_threads: appliedPlan.threads,
       n_gpu_layers: appliedPlan.gpuLayers,
+      // Zero layers alone still opens the GPU and DSP drivers; this keeps a
+      // CPU brain entirely on the CPU.
+      no_gpu_devices: appliedPlan.gpuLayers === 0,
+      ...(safe ? { no_extra_bufts: true } : {}),
       use_mmap: true,
       use_mlock: options.useMlock ?? false,
-    });
+    }));
     activePlan = appliedPlan;
 
     state = {
@@ -137,7 +151,10 @@ export async function runCompletion(input: RunCompletionInput): Promise<{ text: 
     let firstTokenAt: number | undefined;
     let streamedTokens = 0;
 
-    const result = await activeContext.completion(
+    const result = await guarded('brain-answer', () => {
+      // The turn may have been cancelled while the note was being saved.
+      assertActive();
+      return activeContext.completion(
       {
         messages: input.messages,
         n_predict: Math.max(1, Math.min(mode.maxTokens, input.maxTokens ?? mode.maxTokens)),
@@ -160,6 +177,7 @@ export async function runCompletion(input: RunCompletionInput): Promise<{ text: 
         }
       },
     );
+    });
 
     assertActive();
     const tail = thinkFilter.end();

@@ -1,3 +1,6 @@
+import Constants from 'expo-constants';
+import { readLastCrash, type CrashReport } from '@/lib/device/crashReport';
+import { guardLevel, startGuard } from '@/lib/inference/crashGuard';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import type { CompletionMessage, IntelligenceMode, ModelRuntimeState, RuntimeMetrics } from '@/lib/inference/types';
 import type { JarvisProject, JarvisSettings, MemoryRecord, ProjectStep } from '@/lib/storage/types';
@@ -87,6 +90,8 @@ function toolSpeech(data: unknown): { speech: string; private: boolean } | null 
   return typeof speech === 'string' ? { speech, private: secret === true } : null;
 }
 
+const APP_VERSION = `${Constants.expoConfig?.version ?? '?'}-${Constants.expoConfig?.android?.versionCode ?? 0}`;
+
 let runtimePromise: Promise<RuntimeModule> | null = null;
 
 function getRuntime(): Promise<RuntimeModule> {
@@ -142,6 +147,8 @@ type ContextValue = {
   cloudProviders: CloudProviderId[];
   /** True when the cloud brain is switched on and at least one key is stored. */
   cloudReady: boolean;
+  /** Set once, on the launch after a crash. */
+  lastCrash: CrashReport | null;
   saveCloudKey: (id: CloudProviderId, key: string) => Promise<void>;
   removeCloudKey: (id: CloudProviderId) => Promise<void>;
   /**
@@ -176,6 +183,12 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   const [powerReading, setPowerReading] = useState<PowerStateReading | null>(null);
   const [activeRuntimePlan, setActiveRuntimePlan] = useState<RuntimePlan | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderId[]>([]);
+  const [lastCrash, setLastCrash] = useState<CrashReport | null>(null);
+  // The newest settings and an ordered line of saves. Two changes made close
+  // together (a key saved while the brain finishes loading) each build on the
+  // other instead of the later one writing an old copy back.
+  const settingsRef = useRef(settings);
+  const settingsSaves = useRef<Promise<void>>(Promise.resolve());
   const [brainDownload, setBrainDownload] = useState<DownloadView | null>(null);
   const [permanentStorage, setPermanentStorage] = useState(() => hasPermanentStorage());
   const cloudAbort = useRef<AbortController | null>(null);
@@ -210,15 +223,17 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       await restoreBackupIfFresh().catch((error) =>
         recordLive('error', 'backup restore failed', { raw: error instanceof Error ? error.message : String(error) }),
       );
+      await settingsSaves.current.catch(() => undefined);
       const [storedSettings, storedMemories, storedProjects] = await Promise.all([
         loadSettings(),
         listMemories(),
         listProjects(),
       ]);
+      settingsRef.current = storedSettings;
       setSettings(storedSettings);
       setMemories(storedMemories);
       setProjects(storedProjects);
-      setCloudProviders(await cloudProvidersWithKeys().catch(() => []));
+      setCloudProviders(await cloudProvidersWithKeys());
       setInitError(undefined);
     } catch (error) {
       setInitError(error instanceof Error ? error.message : String(error));
@@ -229,7 +244,18 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   }, [restoreBackupIfFresh]);
 
   useEffect(() => {
-    void refresh().catch(() => undefined);
+    void (async () => {
+      const report = await readLastCrash(APP_VERSION);
+      const guard = await startGuard(APP_VERSION, report?.brainSuspect ?? false);
+      if (report) {
+        setLastCrash(report);
+        recordLive('error', 'last run crashed', { raw: report.summary, guard: guard.level });
+        void writeJarvisFile('last-crash.txt', report.text).catch(() => undefined);
+      }
+    })()
+      .catch(() => undefined)
+      .then(() => refresh())
+      .catch(() => undefined);
   }, [refresh]);
 
   useEffect(() => {
@@ -264,10 +290,13 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   }, [ready, settings.floatingOrbEnabled]);
 
   const updateSettings = useCallback(async (patch: Partial<JarvisSettings>) => {
-    const next = { ...settings, ...patch };
+    const next = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
     setSettings(next);
-    await saveSettings(next);
-  }, [settings]);
+    const save = settingsSaves.current.catch(() => undefined).then(() => saveSettings(next));
+    settingsSaves.current = save;
+    await save;
+  }, []);
 
   const validateModel = useCallback(async (path: string) => {
     const runtime = await getRuntime();
@@ -353,9 +382,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       }
 
       if (settings.modelPath !== model.path || settings.modelName !== model.name) {
-        const next = { ...settings, modelPath: model.path, modelName: model.name, modelSize: model.size };
-        setSettings(next);
-        await saveSettings(next);
+        await updateSettings({ modelPath: model.path, modelName: model.name, modelSize: model.size });
       }
       await loadModel({ path: model.path, name: model.name });
       return model;
@@ -365,12 +392,15 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       brainJob.current = null;
     });
     return job;
-  }, [loadModel, settings]);
+  }, [loadModel, settings.modelPath, settings.modelName, updateSettings]);
 
   const saveCloudKey = useCallback(async (id: CloudProviderId, key: string) => {
     await setCloudKey(id, key);
     setCloudProviders(await cloudProvidersWithKeys());
-  }, []);
+    // Saving a key is asking to use it. Without this the key sat unused and
+    // JARVIS asked for it again on the next launch.
+    await updateSettings({ cloudFallbackEnabled: true, cloudFirst: true });
+  }, [updateSettings]);
 
   const removeCloudKey = useCallback(async (id: CloudProviderId) => {
     await clearCloudKey(id);
@@ -451,6 +481,11 @@ export function JarvisProvider({ children }: PropsWithChildren) {
         recordLive('brain', 'none on phone');
         return;
       }
+      if (guardLevel() === 2) {
+        setModelState({ status: 'error', modelPath: settings.modelPath, modelName: settings.modelName, error: 'LOCAL_BRAIN_PAUSED' });
+        recordLive('brain', 'not loaded: it crashed twice');
+        return;
+      }
       void installRecommendedModel().catch((error) =>
         recordLive('error', 'brain start failed', { raw: error instanceof Error ? error.message : String(error) }),
       );
@@ -479,7 +514,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
             // Fresh install: the brain was in Download/JARVIS all along but
             // invisible until access was granted. Load it now — no restart,
             // no picking it in Settings.
-            if (shouldLoadAfterAccess(modelStatusRef.current, Boolean(findInstalledModel()))) {
+            if (guardLevel() < 2 && shouldLoadAfterAccess(modelStatusRef.current, Boolean(findInstalledModel()))) {
               recordLive('brain', 'found in Download/JARVIS after access granted');
               void installRecommendedModel().catch((error) =>
                 recordLive('error', 'brain start failed', { raw: error instanceof Error ? error.message : String(error) }),
@@ -678,6 +713,8 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     settings.cloudFirst,
     settings.cloudAllowTraining,
     settings.cloudModels,
+    settings.localOnly,
+    settings.homeCity,
     homeBrain,
     settings.language,
     settings.ownerProfile,
@@ -814,6 +851,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     requestPermanentStorage,
     cloudProviders,
     cloudReady,
+    lastCrash,
     saveCloudKey,
     removeCloudKey,
     ask,
@@ -825,7 +863,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     setProjectStepStatus,
   }), [
     ready, initError, settings, modelState, memories, projects, activeProject, lastMetrics,
-    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, saveCloudKey, removeCloudKey, ask, stopGeneration,
+    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, lastCrash, saveCloudKey, removeCloudKey, ask, stopGeneration,
     saveMemory, createProject, setProjectStatus, addProjectStep, setProjectStepStatus,
   ]);
 

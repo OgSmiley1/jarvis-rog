@@ -41,7 +41,6 @@ export function BrainSetupCard({ arabic, onLater }: { arabic: boolean; onLater: 
     setMessage(arabic ? 'جارٍ الاتصال…' : 'Connecting…');
     try {
       await jarvis.saveCloudKey(provider, key);
-      await jarvis.updateSettings({ cloudFallbackEnabled: true, cloudFirst: true });
       const answer = await askCloud({
         messages: buildMessages({
           mode: 'fast',
@@ -64,13 +63,38 @@ export function BrainSetupCard({ arabic, onLater }: { arabic: boolean; onLater: 
     }
   }
 
+  // A key is already saved but the cloud is off: never ask for the key again.
+  const saved = jarvis.cloudProviders.find((id) => !providerById(id).trainsOnPrompts || jarvis.settings.cloudAllowTraining);
+  if (saved && !jarvis.settings.cloudFallbackEnabled) {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.title}>{arabic ? `مفتاح ${targetName(saved, true)} محفوظ` : `Your ${targetName(saved)} key is saved`}</Text>
+        <Text style={styles.body}>
+          {arabic ? 'العقل السحابي متوقف. شغّله ليجيب بسرعة.' : 'The cloud brain is switched off. Turn it on for fast answers.'}
+        </Text>
+        <View style={styles.row}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void jarvis.updateSettings({ cloudFallbackEnabled: true, cloudFirst: true })}
+            style={styles.go}
+          >
+            <Text style={styles.goText}>{arabic ? 'شغّله' : 'Turn on'}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={onLater} style={styles.later}>
+            <Text style={styles.laterText}>{arabic ? 'لاحقاً' : 'Later'}</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.card}>
       <Text style={styles.title}>{arabic ? 'امنح JARVIS عقلاً أذكى — مجاناً' : 'Give JARVIS a smarter brain — free'}</Text>
       <Text style={styles.body}>
         {arabic
-          ? 'مفتاح Groq المجاني، بلا بطاقة. يعمل Llama 3.3 70B بسرعة، والهاتف يجيب إن انقطع الإنترنت.'
-          : 'A free Groq key, no card. Llama 3.3 70B answers fast, and the phone still answers if the internet drops.'}
+          ? 'مفتاح Groq المجاني، بلا بطاقة. يعمل GPT OSS 120B بسرعة، والهاتف يجيب إن انقطع الإنترنت.'
+          : 'A free Groq key, no card. GPT OSS 120B answers fast, and the phone still answers if the internet drops.'}
       </Text>
       <Pressable accessibilityRole="button" onPress={() => void Linking.openURL(providerById('groq').keyUrl)} style={styles.link}>
         <Text style={styles.linkText}>{arabic ? '١) احصل على المفتاح المجاني' : '1) Get the free key'}</Text>

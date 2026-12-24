@@ -109,6 +109,8 @@ export interface JarvisSettings {
   puterExhaustedAt?: number;
   /** The first-run gesture card has been dismissed. */
   coreHintSeen?: boolean;
+  /** "Later" was tapped on the brain card: it stays away until asked for in Settings. */
+  brainCardDismissed?: boolean;
   /** Accessibility mode: a visible state label and visible Menu/History buttons. */
   coreLabels?: boolean;
   /** Remind the owner to charge (notification, and spoken when on screen). */

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, PanResponder, Platform, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Linking, PanResponder, Platform, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field, Row } from '@/components/Ui';
 import { HudDrawer } from '@/components/HudDrawer';
@@ -115,7 +115,6 @@ export default function JarvisHud() {
   const [page, setPage] = useState<HudPage>('orb');
   const greetedRef = useRef(false);
   const [greetingVisible, setGreetingVisible] = useState(true);
-  const [brainLater, setBrainLater] = useState(false);
   const [actionNote, setActionNote] = useState<string>();
   const [firstWordMs, setFirstWordMs] = useState<number | null>(null);
   // Set when an answer has been spoken in hands-free mode: once the voice
@@ -787,6 +786,18 @@ export default function JarvisHud() {
     recordLive('voice', voice.state, { sttReady: voice.isReady, neuralReady: neural.isReady });
   }, [voice.state, voice.isReady, neural.isReady]);
   useEffect(() => {
+    if (!voice.permissionBlocked) return;
+    const ar = jarvis.settings.language === 'ar';
+    Alert.alert(
+      ar ? 'الميكروفون مغلق' : 'The microphone is off',
+      ar ? 'افتح الأذونات ثم الميكروفون واختر السماح.' : 'Open Permissions, then Microphone, and choose Allow.',
+      [
+        { text: ar ? 'لاحقاً' : 'Later', style: 'cancel' },
+        { text: ar ? 'افتح الإعدادات' : 'Open settings', onPress: () => void Linking.openSettings() },
+      ],
+    );
+  }, [voice.permissionBlocked, jarvis.settings.language]);
+  useEffect(() => {
     if (voice.error) recordLive('error', voice.error, { where: 'microphone' });
   }, [voice.error]);
   useEffect(() => {
@@ -921,7 +932,7 @@ export default function JarvisHud() {
     ) : null;
 
   // No smart brain yet: one paste away, and the Core lifts to make room for it.
-  const showBrainCard = Boolean(jarvis.settings.coreHintSeen) && !jarvis.cloudReady && !brainLater && !response && !busy && page !== 'camera';
+  const showBrainCard = Boolean(jarvis.settings.coreHintSeen) && !jarvis.cloudReady && !jarvis.settings.brainCardDismissed && !jarvis.settings.localOnly && !response && !busy && page !== 'camera';
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -970,7 +981,7 @@ export default function JarvisHud() {
 
       {showBrainCard ? (
         <View style={styles.brainCardDock}>
-          <BrainSetupCard arabic={arabic} onLater={() => setBrainLater(true)} />
+          <BrainSetupCard arabic={arabic} onLater={() => void jarvis.updateSettings({ brainCardDismissed: true })} />
         </View>
       ) : null}
 
@@ -1016,6 +1027,21 @@ export default function JarvisHud() {
           </Text>
         ) : null}
         {voice.error ? <Text style={styles.problem}>{voice.error}</Text> : null}
+        {voice.permissionBlocked ? (
+          <Button title={arabic ? 'اسمح بالميكروفون' : 'Allow the microphone'} onPress={() => void Linking.openSettings()} />
+        ) : null}
+        {jarvis.lastCrash ? (
+          <>
+            <Text style={styles.problem}>
+              {arabic ? 'أُغلق JARVIS فجأة آخر مرة: ' : 'JARVIS closed unexpectedly last time: '}
+              {jarvis.lastCrash.summary}
+            </Text>
+            <Button
+              title={arabic ? 'أرسل تقرير العطل' : 'Share crash report'}
+              onPress={() => void Share.share({ message: jarvis.lastCrash?.text ?? '' })}
+            />
+          </>
+        ) : null}
         {storageBanner}
         {brainBanner}
 

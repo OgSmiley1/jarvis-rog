@@ -19,6 +19,8 @@ export function humanizeError(code: string): string {
     TOOL_BUDGET_EXCEEDED: 'Too many actions in one request. Ask for one thing at a time.',
     UNKNOWN_TOOL: "JARVIS doesn't have that action.",
     CLOUD_NO_KEYS: 'The cloud brain is on, but no provider key is saved. Add a free Groq, Cerebras or Gemini key in Settings.',
+    CLOUD_KEY_NOT_KEPT: 'The phone did not keep that key. Restart the phone, then paste it once more.',
+    LOCAL_BRAIN_PAUSED: 'The on-phone brain is paused because it crashed twice. Tap Load brain in the menu to try it again in safe mode, or use the free cloud brain.',
     CLOUD_KEY_EMPTY: 'Paste the key before saving it.',
     NO_MODEL_SELECTED: 'Import a GGUF model first.',
     MODEL_EXTENSION_INVALID: 'The selected file is not a .gguf model.',

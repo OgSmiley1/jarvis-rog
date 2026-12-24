@@ -111,7 +111,14 @@ ok "installed"
 
 step "Granting permissions"
 # adb installs whitelist restricted permissions (SMS, call log), so pm grant works for them here.
-for perm in RECORD_AUDIO POST_NOTIFICATIONS READ_CONTACTS READ_SMS READ_CALL_LOG READ_CALENDAR CAMERA; do
+# The microphone is not optional: a build without it cannot hear at all.
+if adb shell pm grant "$PKG" android.permission.RECORD_AUDIO 2>/dev/null; then
+  ok "RECORD_AUDIO (microphone)"
+else
+  echo "FAIL: this build has no microphone permission. Send this line to Claude."
+  exit 4
+fi
+for perm in POST_NOTIFICATIONS READ_CONTACTS READ_SMS READ_CALL_LOG READ_CALENDAR CAMERA; do
   if adb shell pm grant "$PKG" "android.permission.$perm" 2>/dev/null; then ok "$perm"; else skip "$perm" "not requested by this build"; fi
 done
 adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null && ok "display over other apps (floating orb)" || skip "display over other apps" "refused"

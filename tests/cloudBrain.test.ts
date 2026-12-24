@@ -61,9 +61,10 @@ describe('cloud brain failover', () => {
       allowTraining: true,
     });
 
-    expect(net.calls.map((call) => new URL(call.url).host)).toEqual([GROQ, CEREBRAS, GEMINI]);
+    expect(net.calls.map((call) => new URL(call.url).host)).toEqual([GROQ, GROQ, CEREBRAS, GEMINI]);
     expect(answer.provider).toBe('gemini');
     expect(answer.attempts.map((attempt) => [attempt.provider, attempt.ok, attempt.error])).toEqual([
+      ['groq', false, 'rate limited'],
       ['groq', false, 'rate limited'],
       ['cerebras', false, 'provider error 503'],
       ['gemini', true, undefined],
@@ -75,7 +76,7 @@ describe('cloud brain failover', () => {
     const failure = await askCloud({ messages: MESSAGES, mode: 'fast', keys: { groq: 'a', gemini: 'c' }, fetchImpl: net.impl }).catch(
       (error: unknown) => error,
     );
-    expect(net.calls.map((call) => new URL(call.url).host)).toEqual([GROQ]);
+    expect(new Set(net.calls.map((call) => new URL(call.url).host))).toEqual(new Set([GROQ]));
     expect(failure).toBeInstanceOf(CloudBrainUnavailableError);
   });
 
@@ -245,5 +246,45 @@ describe('cloud turn cancellation and reasoning', () => {
   it('filters nested reasoning before returning display or speech text', () => {
     expect(extractText(reply('<think>outer<think>inner</think>still hidden</think>Hello.'))).toBe('Hello.');
     expect(() => extractText(reply('<think>unfinished'))).toThrow('empty reply after reasoning filter');
+  });
+});
+
+describe('retired and exhausted models', () => {
+  const scripted = (statusByModel: Record<string, number>) => {
+    const models: string[] = [];
+    const fetchImpl: FetchLike = async (_, init) => {
+      const { model } = JSON.parse(init.body) as { model: string };
+      models.push(model);
+      const status = statusByModel[model] ?? 200;
+      return { ok: status === 200, status, text: async () => reply('Here.') };
+    };
+    return { fetchImpl, models };
+  };
+
+  it('ships no default that its provider has shut down', () => {
+    for (const provider of CLOUD_PROVIDERS) {
+      for (const model of [provider.defaultModel, ...provider.fallbackModels]) expect(model).not.toMatch(/llama-3\.3|gemini-2\.5/);
+    }
+  });
+
+  it.each([400, 404, 429])('tries the next model on the same key after HTTP %i', async (status) => {
+    const net = scripted({ 'llama-3.3-70b-versatile': status, 'openai/gpt-oss-120b': status });
+    const answer = await askCloud({ messages: MESSAGES, mode: 'fast', keys: { groq: 'k' }, models: { groq: 'llama-3.3-70b-versatile' }, fetchImpl: net.fetchImpl });
+    expect(net.models).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    expect(answer.model).toBe('openai/gpt-oss-20b');
+  });
+
+  it('does not repeat a rejected key on every model', async () => {
+    const net = scripted({ 'openai/gpt-oss-120b': 401 });
+    await expect(askCloud({ messages: MESSAGES, mode: 'fast', keys: { groq: 'k' }, fetchImpl: net.fetchImpl })).rejects.toThrow('key rejected');
+    expect(net.models).toHaveLength(1);
+  });
+
+  it('gives a reasoning model room to finish its spoken answer', () => {
+    const plain = buildChatBody('m', MESSAGES, 'fast');
+    const reasoning = buildChatBody('openai/gpt-oss-120b', MESSAGES, 'fast');
+    expect(reasoning.reasoning_effort).toBe('low');
+    expect(plain).not.toHaveProperty('reasoning_effort');
+    expect(reasoning.max_tokens as number).toBeGreaterThan(plain.max_tokens as number);
   });
 });

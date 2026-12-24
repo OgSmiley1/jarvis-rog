@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const native = vi.hoisted(() => ({ completion: vi.fn(), stopCompletion: vi.fn(async () => undefined), release: vi.fn(async () => undefined) }));
 vi.mock('llama.rn', () => ({ initLlama: vi.fn(async () => native), loadLlamaModelInfo: vi.fn(async () => ({})) }));
+import { initLlama } from 'llama.rn';
 import { loadLocalModel, runCompletion } from '../lib/inference/standaloneModel.native';
 beforeEach(async () => { vi.clearAllMocks(); await loadLocalModel('/model.gguf', 'test'); });
 it('stops native generation and discards tokens and results after cancellation', async () => {
@@ -12,10 +13,22 @@ it('stops native generation and discards tokens and results after cancellation',
   }));
   const onToken = vi.fn();
   const pending = runCompletion({ messages: [], mode: 'fast', signal: controller.signal, onToken });
+  await vi.waitFor(() => expect(native.completion).toHaveBeenCalled());
   controller.abort(); finish({ text: 'late words' });
   await expect(pending).rejects.toThrow('TURN_CANCELLED');
   expect(native.stopCompletion).toHaveBeenCalledOnce();
   expect(onToken).not.toHaveBeenCalled();
+});
+it('never starts native work for a turn cancelled just before it begins', async () => {
+  const controller = new AbortController();
+  const pending = runCompletion({ messages: [], mode: 'fast', signal: controller.signal });
+  controller.abort();
+  await expect(pending).rejects.toThrow('TURN_CANCELLED');
+  expect(native.completion).not.toHaveBeenCalled();
+});
+it('keeps a CPU brain off the GPU and DSP drivers', async () => {
+  await loadLocalModel('/model.gguf', 'test', { gpuLayers: 0 });
+  expect(vi.mocked(initLlama).mock.lastCall![0]).toMatchObject({ n_gpu_layers: 0, no_gpu_devices: true });
 });
 it('rejects expired turns before native execution and respects a spoken token cap', async () => {
   await expect(runCompletion({ messages: [], mode: 'fast', deadlineAt: Date.now() - 1 })).rejects.toThrow('TURN_DEADLINE');

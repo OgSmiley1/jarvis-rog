@@ -17,6 +17,20 @@ interface ExpoJarvisPhoneNativeModule {
   setTimer?(seconds: number, message: string): 'dispatched' | 'no-clock-app' | 'invalid' | 'unavailable';
   setAlarm?(hour: number, minute: number, message: string): 'dispatched' | 'no-clock-app' | 'invalid' | 'unavailable';
   showTimers?(): boolean;
+  /** Why Android ended the previous run. Older APKs lack it. */
+  lastExit?(): ProcessExit | null;
+}
+
+/** Android's own record of how the previous JARVIS process ended. */
+export interface ProcessExit {
+  /** Epoch ms. */
+  at: number;
+  reason: string;
+  status: number;
+  description: string;
+  pssKb: number;
+  /** Java stack or readable native trace; empty when Android kept none. */
+  stack: string;
 }
 
 const native = requireOptionalNativeModule<ExpoJarvisPhoneNativeModule>('ExpoJarvisPhone');
@@ -24,6 +38,14 @@ const native = requireOptionalNativeModule<ExpoJarvisPhoneNativeModule>('ExpoJar
 export function phone(): ExpoJarvisPhoneNativeModule {
   if (!native) throw new Error('PHONE_ACCESS_UNAVAILABLE');
   return native;
+}
+
+export function lastExit(): ProcessExit | null {
+  try {
+    return native?.lastExit?.() ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function isPhoneAccessSupported(): boolean {

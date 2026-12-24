@@ -12,7 +12,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   newArchEnabled: true,
   android: {
     package: 'com.app.localjarviscoach',
-    versionCode: 2026093001,
+    versionCode: 2026122401,
     permissions: [
       'INTERNET',
       'RECORD_AUDIO',
@@ -44,7 +44,10 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       {
         cameraPermission: 'JARVIS opens the camera only when you ask what it sees, for one photo described on this phone.',
         photosPermission: false,
-        microphonePermission: false,
+        // Never set microphonePermission: false here. This plugin then BLOCKS
+        // RECORD_AUDIO for the whole app (tools:node="remove"), and Android
+        // stops listing a microphone permission for JARVIS at all.
+        microphonePermission: 'JARVIS uses the microphone only during a visible voice session you start.',
       },
     ],
     [
@@ -64,9 +67,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
           'android.permission.RECORD_AUDIO',
           'android.permission.FOREGROUND_SERVICE',
           'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+          'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
         ],
         androidForegroundService: true,
-        androidFSTypes: ['microphone'],
+        // mediaPlayback is the fallback type when Android refuses the
+        // microphone one (scripts/patch-react-native-audio-api.mjs).
+        androidFSTypes: ['microphone', 'mediaPlayback'],
       },
     ],
     './plugins/withJarvisAssistant',
