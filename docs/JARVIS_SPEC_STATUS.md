@@ -57,7 +57,7 @@ Expo SDK 54 / RN 0.81 app, package `com.app.localjarviscoach`, one screen (no ta
   - APK: `https://expo.dev/artifacts/eas/2jnrduqaZOC6770QlZRt5lmivig42HenXS2QF_UPdeU.apk`, version 0.4.1 (2026093001).
   - Superseded by the final build below.
 - EAS build `f476851a` on 5cc54dc: BUILD SUCCESSFUL in 11m 9s, 0 Kotlin errors (superseded).
-- **Latest EAS build `dfd07b15` on 64b5d8a** (conversation strip on the main screen, one-step cloud brain card): **FINISHED**, no build error. Earlier APK links expire after 14 days; the setup script keeps a copy on the phone. Not yet run on the phone.
+- **Latest EAS build `773c508a` on fbe40e8** (streamed replies, home brain over Tailscale, conversation mode, speed meter; artifact expires 2027-01-05): **FINISHED**, no build error. Earlier APK links expire after 14 days; the setup script keeps a copy on the phone. Not yet run on the phone.
 - **Final EAS build `2fde9273` on 630b766** (everything in this report, including Talk over JARVIS): **BUILD SUCCESSFUL**, 0 Kotlin errors.
   - Compiled: Skia (CMake), Reanimated + worklets, llama.rn (CMake), expo-jarvis-phone.
   - APK: `https://expo.dev/artifacts/eas/MQ2ZSL5P-adWcMUIyou29eYT93JyTMOFCBsWmisQnwg.apk`.
