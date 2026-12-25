@@ -1,3 +1,6 @@
+import Constants from 'expo-constants';
+import { readLastCrash, type CrashReport } from '@/lib/device/crashReport';
+import { guardLevel, startGuard } from '@/lib/inference/crashGuard';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import type { CompletionMessage, IntelligenceMode, ModelRuntimeState, RuntimeMetrics } from '@/lib/inference/types';
 import type { JarvisProject, JarvisSettings, MemoryRecord, ProjectStep } from '@/lib/storage/types';
@@ -16,7 +19,7 @@ import {
 import { BACKUP_FILE, buildBackup, parseBackup, shouldRestore } from '@/lib/storage/backup';
 import { selectMemoryContext, formatMemoryContext } from '@/lib/memory/retriever';
 import { buildProjectContinuity, deriveProjectFields, formatProjectContinuity } from '@/lib/memory/projectContinuity';
-import { buildMessages } from '@/lib/inference/promptBuilder';
+import { buildMessages, situationLine } from '@/lib/inference/promptBuilder';
 import { readDevicePowerState, type PowerStateReading } from '@/lib/device/powerState';
 import type { RuntimePlan } from '@/lib/inference/thermalPlan';
 import { createId } from '@/lib/utils/ids';
@@ -45,19 +48,40 @@ import {
   writeJarvisFile,
 } from '@/lib/inference/brainStore';
 import { recordLive } from '@/lib/telemetry/liveLog';
-import { stripThinking } from '@/lib/voice/stripThinking';
+import { shouldLoadAfterAccess } from '@/lib/inference/brainPresence';
 import { setBrainReader } from '@/lib/tools/utilityTools';
+import { setLiveSettingsReader } from '@/lib/tools/liveTools';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { liveCache } from '@/lib/net/cache';
+import type { ToolRunContext } from '@/lib/tools/types';
 import { shortModelName } from '@/lib/hud/dashboard';
 import { AppState, Platform } from 'react-native';
 import { cloudPlan, cloudSeesPersonalContext } from '@/lib/online/cloudPlan';
-import { askCloud, providerById, type CloudProviderId, type FetchLike } from '@/lib/online/cloudBrain';
+import { fetch as streamingFetch } from 'expo/fetch';
+import { askCloud, providerById, type CloudProviderId, type CloudTargetId, type FetchLike } from '@/lib/online/cloudBrain';
+import { parseHomeBrainUrl } from '@/lib/online/homeBrain';
 import { clearCloudKey, cloudProvidersWithKeys, readCloudKeys, setCloudKey } from '@/lib/online/cloudKeys';
 
 /**
  * Which brain produced an answer. Shown on the HUD, so the owner always knows
  * whether a reply stayed on the phone or went to a cloud provider.
  */
-export type AnswerSource = 'local' | 'tool' | `cloud:${CloudProviderId}`;
+export type AnswerSource = 'local' | 'tool' | `cloud:${CloudTargetId}`;
+
+export interface AskOptions {
+  spoken?: boolean;
+  /** The voice turn's cancellation and deadline; tools stop when it is cancelled. */
+  turn?: ToolRunContext;
+}
+
+export interface AskResult {
+  text: string;
+  metrics: RuntimeMetrics;
+  source: AnswerSource;
+  private?: boolean;
+  /** What a tool returned alongside its sentence (a QR code, a verse, links, provenance). */
+  toolData?: unknown;
+}
 
 /** A phone tool's spoken sentence, when it returned one. */
 function toolSpeech(data: unknown): { speech: string; private: boolean } | null {
@@ -65,6 +89,8 @@ function toolSpeech(data: unknown): { speech: string; private: boolean } | null 
   const { speech, private: secret } = data as { speech?: unknown; private?: unknown };
   return typeof speech === 'string' ? { speech, private: secret === true } : null;
 }
+
+const APP_VERSION = `${Constants.expoConfig?.version ?? '?'}-${Constants.expoConfig?.android?.versionCode ?? 0}`;
 
 let runtimePromise: Promise<RuntimeModule> | null = null;
 
@@ -121,6 +147,8 @@ type ContextValue = {
   cloudProviders: CloudProviderId[];
   /** True when the cloud brain is switched on and at least one key is stored. */
   cloudReady: boolean;
+  /** Set once, on the launch after a crash. */
+  lastCrash: CrashReport | null;
   saveCloudKey: (id: CloudProviderId, key: string) => Promise<void>;
   removeCloudKey: (id: CloudProviderId) => Promise<void>;
   /**
@@ -133,8 +161,8 @@ type ContextValue = {
     mode: IntelligenceMode,
     onToken?: (token: string) => void,
     conversation?: CompletionMessage[],
-    options?: { spoken?: boolean },
-  ) => Promise<{ text: string; metrics: RuntimeMetrics; source: AnswerSource; private?: boolean }>;
+    options?: AskOptions,
+  ) => Promise<AskResult>;
   stopGeneration: () => Promise<void>;
   saveMemory: (title: string, body: string) => Promise<void>;
   createProject: (name: string, objective: string) => Promise<void>;
@@ -155,11 +183,21 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   const [powerReading, setPowerReading] = useState<PowerStateReading | null>(null);
   const [activeRuntimePlan, setActiveRuntimePlan] = useState<RuntimePlan | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderId[]>([]);
+  const [lastCrash, setLastCrash] = useState<CrashReport | null>(null);
+  // The newest settings and an ordered line of saves. Two changes made close
+  // together (a key saved while the brain finishes loading) each build on the
+  // other instead of the later one writing an old copy back.
+  const settingsRef = useRef(settings);
+  const settingsSaves = useRef<Promise<void>>(Promise.resolve());
   const [brainDownload, setBrainDownload] = useState<DownloadView | null>(null);
   const [permanentStorage, setPermanentStorage] = useState(() => hasPermanentStorage());
-  const upgradeTried = useRef(false);
+  const cloudAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => cloudAbort.current?.abort(), []);
   const brainJob = useRef<Promise<ImportedModel> | null>(null);
   const brainBootTried = useRef(false);
+  // Read by the AppState listener, which must not re-subscribe on every status change.
+  const modelStatusRef = useRef<string>('idle');
+  modelStatusRef.current = modelState.status;
   // Set once the backup in Download/JARVIS has been read (and restored onto a
   // fresh install). Until then nothing is written over it: a fresh install
   // without storage access must not replace a good backup with an empty one.
@@ -185,15 +223,17 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       await restoreBackupIfFresh().catch((error) =>
         recordLive('error', 'backup restore failed', { raw: error instanceof Error ? error.message : String(error) }),
       );
+      await settingsSaves.current.catch(() => undefined);
       const [storedSettings, storedMemories, storedProjects] = await Promise.all([
         loadSettings(),
         listMemories(),
         listProjects(),
       ]);
+      settingsRef.current = storedSettings;
       setSettings(storedSettings);
       setMemories(storedMemories);
       setProjects(storedProjects);
-      setCloudProviders(await cloudProvidersWithKeys().catch(() => []));
+      setCloudProviders(await cloudProvidersWithKeys());
       setInitError(undefined);
     } catch (error) {
       setInitError(error instanceof Error ? error.message : String(error));
@@ -204,7 +244,18 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   }, [restoreBackupIfFresh]);
 
   useEffect(() => {
-    void refresh().catch(() => undefined);
+    void (async () => {
+      const report = await readLastCrash(APP_VERSION);
+      const guard = await startGuard(APP_VERSION, report?.brainSuspect ?? false);
+      if (report) {
+        setLastCrash(report);
+        recordLive('error', 'last run crashed', { raw: report.summary, guard: guard.level });
+        void writeJarvisFile('last-crash.txt', report.text).catch(() => undefined);
+      }
+    })()
+      .catch(() => undefined)
+      .then(() => refresh())
+      .catch(() => undefined);
   }, [refresh]);
 
   useEffect(() => {
@@ -239,10 +290,13 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   }, [ready, settings.floatingOrbEnabled]);
 
   const updateSettings = useCallback(async (patch: Partial<JarvisSettings>) => {
-    const next = { ...settings, ...patch };
+    const next = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
     setSettings(next);
-    await saveSettings(next);
-  }, [settings]);
+    const save = settingsSaves.current.catch(() => undefined).then(() => saveSettings(next));
+    settingsSaves.current = save;
+    await save;
+  }, []);
 
   const validateModel = useCallback(async (path: string) => {
     const runtime = await getRuntime();
@@ -328,9 +382,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       }
 
       if (settings.modelPath !== model.path || settings.modelName !== model.name) {
-        const next = { ...settings, modelPath: model.path, modelName: model.name, modelSize: model.size };
-        setSettings(next);
-        await saveSettings(next);
+        await updateSettings({ modelPath: model.path, modelName: model.name, modelSize: model.size });
       }
       await loadModel({ path: model.path, name: model.name });
       return model;
@@ -340,12 +392,15 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       brainJob.current = null;
     });
     return job;
-  }, [loadModel, settings]);
+  }, [loadModel, settings.modelPath, settings.modelName, updateSettings]);
 
   const saveCloudKey = useCallback(async (id: CloudProviderId, key: string) => {
     await setCloudKey(id, key);
     setCloudProviders(await cloudProvidersWithKeys());
-  }, []);
+    // Saving a key is asking to use it. Without this the key sat unused and
+    // JARVIS asked for it again on the next launch.
+    await updateSettings({ cloudFallbackEnabled: true, cloudFirst: true });
+  }, [updateSettings]);
 
   const removeCloudKey = useCallback(async (id: CloudProviderId) => {
     await clearCloudKey(id);
@@ -354,9 +409,13 @@ export function JarvisProvider({ children }: PropsWithChildren) {
 
   // Ready means a provider that will actually be tried: a Gemini-only key does
   // nothing until the owner allows providers that train on prompts.
+  const homeBrain = useMemo(() => {
+    const address = settings.homeBrainUrl ? parseHomeBrainUrl(settings.homeBrainUrl) : null;
+    return address?.ok ? { endpoint: address.endpoint, model: settings.homeBrainModel?.trim() || 'llama3.2' } : undefined;
+  }, [settings.homeBrainUrl, settings.homeBrainModel]);
   const cloudReady =
     settings.cloudFallbackEnabled &&
-    cloudProviders.some((id) => Boolean(settings.cloudAllowTraining) || !providerById(id).trainsOnPrompts);
+    (Boolean(homeBrain) || cloudProviders.some((id) => Boolean(settings.cloudAllowTraining) || !providerById(id).trainsOnPrompts));
 
   useEffect(() => {
     // "System information" reports the brain as the app knows it right now.
@@ -366,6 +425,28 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       name: shortModelName(modelState.modelName ?? settings.modelName),
     }));
   }, [modelState.status, modelState.modelName, settings.modelName, cloudReady]);
+
+  useEffect(() => {
+    // Weather, prayer and verified verses survive a restart, so an offline
+    // question can still get a dated answer.
+    liveCache.attachStore(AsyncStorage);
+  }, []);
+
+  useEffect(() => {
+    // Live-data tools read the zero-cost policy, home city and units from here.
+    setLiveSettingsReader(() => ({
+      policy: {
+        strict: settings.strictZeroCost ?? true,
+        localOnly: settings.localOnly,
+        puterConsent: settings.puterConsent,
+        puterExhaustedAt: settings.puterExhaustedAt,
+        allowTraining: settings.cloudAllowTraining,
+        ipLocation: settings.ipLocationAllowed,
+      },
+      homeCity: settings.homeCity ?? 'Ajman',
+      unit: settings.temperatureUnit ?? 'celsius',
+    }));
+  }, [settings.strictZeroCost, settings.localOnly, settings.puterConsent, settings.puterExhaustedAt, settings.cloudAllowTraining, settings.ipLocationAllowed, settings.homeCity, settings.temperatureUnit]);
 
   const unloadModel = useCallback(async () => {
     const runtime = await getRuntime();
@@ -400,6 +481,11 @@ export function JarvisProvider({ children }: PropsWithChildren) {
         recordLive('brain', 'none on phone');
         return;
       }
+      if (guardLevel() === 2) {
+        setModelState({ status: 'error', modelPath: settings.modelPath, modelName: settings.modelName, error: 'LOCAL_BRAIN_PAUSED' });
+        recordLive('brain', 'not loaded: it crashed twice');
+        return;
+      }
       void installRecommendedModel().catch((error) =>
         recordLive('error', 'brain start failed', { raw: error instanceof Error ? error.message : String(error) }),
       );
@@ -423,35 +509,30 @@ export function JarvisProvider({ children }: PropsWithChildren) {
           .then((moved) => {
             if (moved) recordLive('brain', 'moved to Download/JARVIS', { files: moved });
           })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .then(() => {
+            // Fresh install: the brain was in Download/JARVIS all along but
+            // invisible until access was granted. Load it now — no restart,
+            // no picking it in Settings.
+            if (guardLevel() < 2 && shouldLoadAfterAccess(modelStatusRef.current, Boolean(findInstalledModel()))) {
+              recordLive('brain', 'found in Download/JARVIS after access granted');
+              void installRecommendedModel().catch((error) =>
+                recordLive('error', 'brain start failed', { raw: error instanceof Error ? error.message : String(error) }),
+              );
+            }
+          });
       }
     });
     return () => subscription.remove();
-  }, [refresh, restoreBackupIfFresh]);
+  }, [refresh, restoreBackupIfFresh, installRecommendedModel]);
 
   const requestPermanentStorage = useCallback(() => {
     if (!askForPermanentStorage()) setPermanentStorage(hasPermanentStorage());
   }, []);
 
-  useEffect(() => {
-    // The smarter 8B brain: when the phone only has the older 4B, JARVIS keeps
-    // answering with the 4B while Android downloads the 8B into the permanent
-    // folder, then switches to it. Once, and only with permanent storage, so
-    // the 5 GB file is never downloaded twice.
-    if (upgradeTried.current || modelState.status !== 'ready' || !permanentStorage || !hasSystemDownloader()) return;
-    if (modelState.modelName === BRAIN_FILE.name || findModelFile(BRAIN_FILE)) return;
-    upgradeTried.current = true;
-    recordLive('brain', 'upgrade to 8B started');
-    // Wi-Fi only: nobody asked for these 5 GB right now, so they must not spend mobile data.
-    void downloadWithSystem(() => undefined, BRAIN_FILE, { wifiOnly: true })
-      .then(async (model) => {
-        const runtime = await getRuntime();
-        await runtime.validateGguf(model.path);
-        recordLive('brain', 'upgrade downloaded', { size: model.size });
-        await installRecommendedModel();
-      })
-      .catch((error) => recordLive('error', 'brain upgrade failed', { raw: error instanceof Error ? error.message : String(error) }));
-  }, [modelState.status, modelState.modelName, permanentStorage, installRecommendedModel]);
+  // Keep the owner's installed brain. A larger download/replacement happens
+  // only through the explicit model-install action, never as an idle upgrade.
+
 
   const activeProject = projects.find((project) => project.status === 'active');
 
@@ -460,19 +541,19 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     mode: IntelligenceMode,
     onToken?: (token: string) => void,
     conversation: CompletionMessage[] = [],
-    options: { spoken?: boolean } = {},
-  ) => {
+    options: AskOptions = {},
+  ): Promise<AskResult> => {
     if (!text.trim()) throw new Error('EMPTY_MESSAGE');
 
     const deterministic = routeDeterministicTool(text);
     if (deterministic) {
       const startedAt = performance.now();
-      const toolResult = await executeToolWithAudit(deterministic.call);
+      const toolResult = await executeToolWithAudit(deterministic.call, { turn: options.turn });
       const metrics: RuntimeMetrics = { totalMs: performance.now() - startedAt };
       setLastMetrics(metrics);
       if (!toolResult.ok) throw new Error(toolResult.error ?? 'TOOL_EXECUTION_FAILED');
       const said = toolSpeech(toolResult.data);
-      if (said) return { text: said.speech, metrics, source: 'tool' as AnswerSource, private: said.private };
+      if (said) return { text: said.speech, metrics, source: 'tool' as AnswerSource, private: said.private, toolData: toolResult.data };
       const dataSuffix = deterministic.call.tool === 'termux.system_status'
         ? `\n${JSON.stringify(toolResult.data, null, 2)}`
         : '';
@@ -486,6 +567,8 @@ export function JarvisProvider({ children }: PropsWithChildren) {
         messages: buildToolPlanningMessages(text, settings.language),
         mode: 'fast',
         grammar: buildToolCallGrammar(allowedTools),
+        signal: options.turn?.signal,
+        deadlineAt: options.turn?.deadlineAt,
       });
 
       try {
@@ -495,12 +578,12 @@ export function JarvisProvider({ children }: PropsWithChildren) {
             id: createId('tool'),
             tool: planned.tool,
             arguments: planned.arguments,
-          });
+          }, { turn: options.turn });
           setLastMetrics(planner.metrics);
 
           if (!toolResult.ok) throw new Error(toolResult.error ?? 'TOOL_EXECUTION_FAILED');
           const said = toolSpeech(toolResult.data);
-          if (said) return { text: said.speech, metrics: planner.metrics, source: 'tool' as AnswerSource, private: said.private };
+          if (said) return { text: said.speech, metrics: planner.metrics, source: 'tool' as AnswerSource, private: said.private, toolData: toolResult.data };
 
           const summary = settings.language === 'ar'
             ? `تم تنفيذ ${planned.tool}.`
@@ -529,6 +612,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     }
 
     const boundedConversation = conversation.slice(-12);
+    const situation = situationLine(new Date(), settings.homeCity ?? 'Ajman', settings.language);
     const messages = buildMessages({
       mode,
       // The Settings language toggle previously only changed the TTS voice, so
@@ -540,6 +624,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       conversation: boundedConversation,
       userMessage: text,
       spoken: options.spoken ?? false,
+      situation,
     });
 
     // By default a loaded local brain always answers and the cloud is only for
@@ -552,8 +637,15 @@ export function JarvisProvider({ children }: PropsWithChildren) {
       cloudEnabled: settings.cloudFallbackEnabled,
       localReady,
       cloudFirst: Boolean(settings.cloudFirst),
+      localOnly: settings.localOnly,
     });
     if (plan !== 'local') {
+      const abort = new AbortController();
+      cloudAbort.current?.abort();
+      cloudAbort.current = abort;
+      const onAbort = () => abort.abort();
+      options.turn?.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options.turn?.signal?.aborted) abort.abort();
       try {
         // In cloud-first mode the phone's memories, project notes and profile
         // stay on the phone: the cloud is sent the persona, the recent
@@ -566,6 +658,8 @@ export function JarvisProvider({ children }: PropsWithChildren) {
               conversation: boundedConversation,
               userMessage: text,
               spoken: options.spoken ?? false,
+              // Date and time are not personal; the home city stays on the phone.
+              situation: situationLine(new Date(), undefined, settings.language),
             });
         const answer = await askCloud({
           messages: cloudMessages,
@@ -573,27 +667,41 @@ export function JarvisProvider({ children }: PropsWithChildren) {
           keys: await readCloudKeys(),
           models: settings.cloudModels,
           allowTraining: settings.cloudAllowTraining,
-          fetchImpl: fetch as unknown as FetchLike,
+          localOnly: settings.localOnly,
+          // expo/fetch exposes the response as a stream, so speech can start
+          // while the model is still writing; plain fetch cannot do that.
+          fetchImpl: streamingFetch as unknown as FetchLike,
+          home: homeBrain,
+          onDelta: onToken ? (fragment) => onToken(fragment) : undefined,
+          signal: abort.signal,
+          deadlineAt: options.turn?.deadlineAt,
         });
         // Not streamed (see cloudBrain.ts): the whole reply arrives at once and
         // goes through the same token callback, so the HUD's sentence-level
         // speech handles it exactly as it handles the local brain.
         // Cloud reasoning models can think out loud too; the same rule applies.
-        const cloudText = stripThinking(answer.text) || answer.text;
-        onToken?.(cloudText);
+        if (abort.signal.aborted) throw new Error('TURN_CANCELLED');
+        if (options.turn?.deadlineAt !== undefined && Date.now() >= options.turn.deadlineAt) throw new Error('TURN_DEADLINE');
+        const cloudText = answer.text;
+        if (!answer.streamed) onToken?.(cloudText);
         setLastMetrics(answer.metrics);
         return { text: cloudText, metrics: answer.metrics, source: `cloud:${answer.provider}` as AnswerSource };
       } catch (error) {
         // No local brain to fall back to: the cloud's own error is the answer.
-        if (plan === 'cloud-only') throw error;
+        if (abort.signal.aborted || (error instanceof Error && error.message === 'TURN_DEADLINE') || plan === 'cloud-only') throw error;
         recordLive('brain', 'cloud failed, answering on the phone', {
           reason: error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160),
         });
+      } finally {
+        options.turn?.signal?.removeEventListener('abort', onAbort);
+        if (cloudAbort.current === abort) cloudAbort.current = null;
       }
     }
 
+    if (options.turn?.signal?.aborted) throw new Error('TURN_CANCELLED');
+    if (options.turn?.deadlineAt !== undefined && Date.now() >= options.turn.deadlineAt) throw new Error('TURN_DEADLINE');
     const runtime = await getRuntime();
-    const result = await runtime.runCompletion({ messages, mode, onToken });
+    const result = await runtime.runCompletion({ messages, mode, onToken, signal: options.turn?.signal, deadlineAt: options.turn?.deadlineAt, maxTokens: options.spoken && mode === 'fast' ? 128 : undefined });
     setLastMetrics(result.metrics);
     return { ...result, source: 'local' as AnswerSource };
   }, [
@@ -605,11 +713,15 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     settings.cloudFirst,
     settings.cloudAllowTraining,
     settings.cloudModels,
+    settings.localOnly,
+    settings.homeCity,
+    homeBrain,
     settings.language,
     settings.ownerProfile,
   ]);
 
   const stopGeneration = useCallback(async () => {
+    cloudAbort.current?.abort();
     const runtime = await getRuntime();
     await runtime.stopGeneration();
   }, []);
@@ -739,6 +851,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     requestPermanentStorage,
     cloudProviders,
     cloudReady,
+    lastCrash,
     saveCloudKey,
     removeCloudKey,
     ask,
@@ -750,7 +863,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     setProjectStepStatus,
   }), [
     ready, initError, settings, modelState, memories, projects, activeProject, lastMetrics,
-    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, saveCloudKey, removeCloudKey, ask, stopGeneration,
+    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, lastCrash, saveCloudKey, removeCloudKey, ask, stopGeneration,
     saveMemory, createProject, setProjectStatus, addProjectStep, setProjectStepStatus,
   ]);
 

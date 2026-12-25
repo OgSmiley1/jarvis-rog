@@ -1,6 +1,8 @@
 import type { JarvisToolCall } from './types';
+import { parseMuseRequest } from '@/lib/device/museHandoff';
 import { createId } from '@/lib/utils/ids';
 import { extractExpression } from '@/lib/utils/voiceMath';
+import { routeLive } from './liveRoutes';
 
 export interface DeterministicToolRoute {
   call: JarvisToolCall;
@@ -271,6 +273,18 @@ export function routeDeterministicTool(text: string): DeterministicToolRoute | n
       call: { id: createId('tool'), tool: 'device.open_url', arguments: { url: urlMatch[1] } },
       successMessage: `Opened ${urlMatch[1]}`,
     };
+  }
+
+  // Live data and local utilities come before the calculator and the generic
+  // "open <app>" route: "open bluetooth settings" is a panel, not an app.
+  const live = routeLive(trimmed, normalized);
+  if (live) return live;
+
+  // First: "ask Muse what time it is" is for Muse, not for the clock.
+  const muse = parseMuseRequest(trimmed);
+  if (muse) {
+    const lang = hasArabic(trimmed) ? 'ar' : 'en';
+    return muse.kind === 'read' ? tool('muse.read', { lang }) : tool('muse.ask', { question: muse.question, lang });
   }
 
   const utility = routeUtility(trimmed, normalized);
