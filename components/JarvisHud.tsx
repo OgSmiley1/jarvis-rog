@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Linking, PanResponder, Platform, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, AppState, Linking, PanResponder, Platform, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field, Row } from '@/components/Ui';
 import { HudDrawer } from '@/components/HudDrawer';
@@ -14,6 +14,7 @@ import { CameraPage } from '@/components/CameraPage';
 import { colors } from '@/components/theme';
 import { useJarvis, type AnswerSource } from '@/context/JarvisContext';
 import { targetName } from '@/lib/online/cloudBrain';
+import { POLL_IDLE_MS, POLL_MS, museSpeech, pollMuseLink, type MuseMessage } from '@/lib/online/museLink';
 import type { CompletionMessage, IntelligenceMode } from '@/lib/inference/types';
 import { appendExchange } from '@/lib/hud/conversation';
 import { describeHud, orbTapStartsVoice } from '@/lib/hud/hudState';
@@ -197,6 +198,43 @@ export default function JarvisHud() {
   function said(text: string): string {
     return liveText(text, jarvis.settings.liveTranscriptsUntil, Date.now());
   }
+
+  // Words from Muse, over the owner's own Tailscale. Shown and spoken only:
+  // they never become a command and never enter the brain's history.
+  const speakMuseRef = useRef<(messages: MuseMessage[]) => void>(() => undefined);
+  speakMuseRef.current = (messages) => {
+    const arabic = messages.some((message) => /[\u0600-\u06FF]/.test(message.text));
+    const text = museSpeech(messages, arabic);
+    setGreetingVisible(false);
+    setResponse(text);
+    speakJarvis(text, true, arabic ? 'ar' : 'en');
+  };
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let waiting: MuseMessage[] = [];
+    const tick = async () => {
+      let delay = POLL_MS;
+      if (AppState.currentState === 'active') {
+        const fresh = await pollMuseLink();
+        if (stopped) return;
+        if (fresh === null) delay = POLL_IDLE_MS;
+        else waiting = [...waiting, ...fresh];
+        // Never talk over the owner's own turn or an answer being spoken.
+        if (waiting.length && !busyRef.current && !speakingRef.current) {
+          const messages = waiting;
+          waiting = [];
+          speakMuseRef.current(messages);
+        }
+      }
+      timer = setTimeout(() => void tick(), delay);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, []);
 
   // The last sentences JARVIS said: what its own voice sounds like to the
   // microphone when "Talk over JARVIS" keeps it open (the echo guard).

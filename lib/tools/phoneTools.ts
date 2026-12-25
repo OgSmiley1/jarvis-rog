@@ -15,6 +15,7 @@ import {
   type Lang,
 } from '@/lib/device/phoneSpeech';
 import { askedMuseSpeech, findMuse, museAnswerSpeech } from '@/lib/device/museHandoff';
+import { askMuseLink } from '@/lib/online/museLink';
 import type { ToolDefinition } from './types';
 
 /**
@@ -183,11 +184,14 @@ export const phoneTools: ToolDefinition[] = [
   },
   {
     name: 'muse.ask',
-    description: 'Hand a question to the Muse (Meta AI) app on this phone.',
+    description: 'Ask Muse: over the private Tailscale link when it is connected, otherwise through its app.',
     target: 'ANDROID',
     confirmation: 'none',
     schema: z.object({ question: z.string().min(1).max(2_000), lang }),
     execute: async ({ question, lang: language }) => {
+      if (await askMuseLink(question)) {
+        return { speech: language === 'ar' ? 'سألت ميوز. سأقرأ الجواب عندما يصل.' : "I've asked Muse. I'll read the answer when it arrives." };
+      }
       const muse = findMuse(await phone().installedApps());
       const result = muse ? (phone().askApp?.(muse.package, question) ?? 'unavailable') : 'unavailable';
       if (result === 'unavailable') {

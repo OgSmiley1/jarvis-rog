@@ -4,9 +4,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
 import os
+import threading
 from typing import Any
 
 from .actions import ACTIONS
+from .muse_link import PORT as MUSE_PORT, MuseLink, make_server
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -69,7 +71,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"ok": False, "error": str(exc)})
 
 
+def start_muse_link() -> None:
+    """Only when the owner has run muse-link.sh, which creates the token."""
+    token = os.environ.get("JARVIS_MUSE_TOKEN", "")
+    if not token:
+        return
+    link = MuseLink()
+    server = make_server(link, token)
+    ACTIONS["muse.ask"] = link.ask
+    ACTIONS["muse.poll"] = link.poll
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Muse link listening for your Tailscale devices on port {MUSE_PORT}")
+
+
 def main() -> None:
+    start_muse_link()
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
     server = ThreadingHTTPServer((HOST, PORT), Handler)
