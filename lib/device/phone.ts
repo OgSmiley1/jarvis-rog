@@ -13,6 +13,9 @@ interface ExpoJarvisPhoneNativeModule {
   addCalendarEvent(title: string, startMs: number, endMs: number): boolean;
   installedApps(): Promise<InstalledApp[]>;
   openApp(packageName: string): boolean;
+  /** Copies the text and hands it to one app. Older APKs lack it. */
+  askApp?(packageName: string, text: string): 'shared' | 'opened' | 'unavailable';
+  clipboardText?(): string | null;
   /** Hands a timer to the Clock app. Older APKs lack it, hence optional. */
   setTimer?(seconds: number, message: string): 'dispatched' | 'no-clock-app' | 'invalid' | 'unavailable';
   setAlarm?(hour: number, minute: number, message: string): 'dispatched' | 'no-clock-app' | 'invalid' | 'unavailable';

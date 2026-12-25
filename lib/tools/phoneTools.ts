@@ -14,6 +14,7 @@ import {
   pickContact,
   type Lang,
 } from '@/lib/device/phoneSpeech';
+import { askedMuseSpeech, findMuse, museAnswerSpeech } from '@/lib/device/museHandoff';
 import type { ToolDefinition } from './types';
 
 /**
@@ -46,6 +47,8 @@ export const APP_ALIASES: Record<string, string> = {
   'انستا': 'com.instagram.android',
   'كروم': 'com.android.chrome',
 };
+
+let lastMuseQuestion: string | null = null;
 
 async function guarded(language: Lang, run: () => Promise<PhoneToolData>): Promise<PhoneToolData> {
   try {
@@ -177,6 +180,34 @@ export const phoneTools: ToolDefinition[] = [
       }
       return { speech: language === 'ar' ? `فتحت ${app.label}.` : `Opened ${app.label}.` };
     },
+  },
+  {
+    name: 'muse.ask',
+    description: 'Hand a question to the Muse (Meta AI) app on this phone.',
+    target: 'ANDROID',
+    confirmation: 'none',
+    schema: z.object({ question: z.string().min(1).max(2_000), lang }),
+    execute: async ({ question, lang: language }) => {
+      const muse = findMuse(await phone().installedApps());
+      const result = muse ? (phone().askApp?.(muse.package, question) ?? 'unavailable') : 'unavailable';
+      if (result === 'unavailable') {
+        return { speech: language === 'ar' ? 'لم أجد تطبيق ميوز على هذا الهاتف.' : "I couldn't find the Muse app on this phone." };
+      }
+      lastMuseQuestion = question;
+      return { speech: askedMuseSpeech(result, language) };
+    },
+  },
+  {
+    name: 'muse.read',
+    description: 'Read aloud the Muse answer the owner copied.',
+    target: 'ANDROID',
+    confirmation: 'none',
+    schema: z.object({ lang }),
+    // Private: a clipboard can hold anything, so it never reaches the log or the cloud.
+    execute: async ({ lang: language }) => ({
+      speech: museAnswerSpeech(phone().clipboardText?.() ?? null, lastMuseQuestion, language),
+      private: true,
+    }),
   },
   {
     name: 'phone.web_search',

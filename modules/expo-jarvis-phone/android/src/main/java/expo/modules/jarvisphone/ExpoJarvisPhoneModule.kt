@@ -3,6 +3,8 @@ package expo.modules.jarvisphone
 import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -267,6 +269,35 @@ class ExpoJarvisPhoneModule : Module() {
       pm.queryIntentActivities(launcher, 0)
         .map { mapOf("label" to it.loadLabel(pm).toString(), "package" to it.activityInfo.packageName) }
         .distinctBy { it["package"] }
+    }
+
+    // Copies the text first, so the owner can paste it if the app opens empty,
+    // then offers it through Android's normal share door. The owner sends it.
+    Function("askApp") { packageName: String, text: String ->
+      val context = context() ?: return@Function "unavailable"
+      val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+      clipboard.setPrimaryClip(ClipData.newPlainText("JARVIS", text))
+      val share = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .setPackage(packageName)
+        .putExtra(Intent.EXTRA_TEXT, text)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      try {
+        context.startActivity(share)
+        return@Function "shared"
+      } catch (_: Exception) {
+        // This app takes no shared text: open it normally instead.
+      }
+      val launch = context.packageManager.getLaunchIntentForPackage(packageName) ?: return@Function "unavailable"
+      context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      "opened"
+    }
+
+    // Read only when the owner says "read Muse"; Android allows it only on screen.
+    Function("clipboardText") {
+      val context = context() ?: return@Function null
+      val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+      clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
     }
 
     Function("openApp") { packageName: String ->

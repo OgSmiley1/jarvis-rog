@@ -48,6 +48,8 @@ export const TOOL_PROFILES: Record<string, ToolProfile> = {
   'phone.calendar': { ...READ_LOCAL, permissions: ['READ_CALENDAR'], timeoutMs: 5_000 },
   'phone.open_app': { ...INTENT, timeoutMs: 6_000 },
   'phone.web_search': INTENT,
+  'muse.ask': { ...INTENT, timeoutMs: 6_000 },
+  'muse.read': READ_LOCAL,
   'phone.battery': READ_LOCAL,
 
   // The camera opens only inside the owner's own request; the brain describes it on the phone.
