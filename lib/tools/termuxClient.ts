@@ -12,7 +12,7 @@ export async function clearTermuxSecret(): Promise<void> {
   await SecureStore.deleteItemAsync(TOKEN_KEY);
 }
 
-export async function callTermux(action: string, params: Record<string, unknown> = {}): Promise<unknown> {
+export async function callTermux(action: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
   const secret = await SecureStore.getItemAsync(TOKEN_KEY);
   if (!secret) throw new Error('TERMUX_NOT_CONFIGURED');
 
@@ -23,6 +23,7 @@ export async function callTermux(action: string, params: Record<string, unknown>
       'X-Jarvis-Auth': secret,
     },
     body: JSON.stringify({ action, params }),
+    signal,
   });
 
   const body = (await response.json()) as { ok?: boolean; result?: unknown; error?: string };

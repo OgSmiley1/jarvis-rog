@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { recordLive } from '@/lib/telemetry/liveLog';
 import { CLOUD_PROVIDERS, type CloudKeys, type CloudProviderId } from './cloudBrain';
 
 /**
@@ -14,6 +15,8 @@ export async function setCloudKey(id: CloudProviderId, key: string): Promise<voi
   const clean = key.trim();
   if (!clean) throw new Error('CLOUD_KEY_EMPTY');
   await SecureStore.setItemAsync(storageKey(id), clean);
+  // Read it back: "saved" is only said when the phone really kept it.
+  if ((await SecureStore.getItemAsync(storageKey(id))) !== clean) throw new Error('CLOUD_KEY_NOT_KEPT');
 }
 
 export async function clearCloudKey(id: CloudProviderId): Promise<void> {
@@ -24,7 +27,13 @@ export async function clearCloudKey(id: CloudProviderId): Promise<void> {
 export async function readCloudKeys(): Promise<CloudKeys> {
   const keys: CloudKeys = {};
   for (const provider of CLOUD_PROVIDERS) {
-    const value = await SecureStore.getItemAsync(storageKey(provider.id));
+    // One unreadable entry must not hide the others, and Android's keystore
+    // can fail once right after a start: try again before giving up on it.
+    const read = () => SecureStore.getItemAsync(storageKey(provider.id));
+    const value = await read().catch(read).catch((error: unknown) => {
+      recordLive('error', 'saved key could not be read', { provider: provider.id, raw: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
     if (value?.trim()) keys[provider.id] = value.trim();
   }
   return keys;

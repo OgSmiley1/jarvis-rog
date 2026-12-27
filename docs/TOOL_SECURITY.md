@@ -31,6 +31,17 @@ The HTTP bridge:
 
 When adding a new Termux capability, create one explicit function with narrow parameters. Never add `shell`, `command`, `bash`, `eval`, `python_code`, or equivalent arbitrary-execution fields to a model-facing schema.
 
+## Muse link (MCP over Tailscale)
+
+`termux/muse-link.sh` turns on a second listener, port 8766, in the same process:
+
+- answers only this phone and Tailscale addresses (100.64.0.0/10); Wi-Fi neighbours get 403 (some mobile carriers share that range, so the token is the real lock)
+- needs its own random token; the bridge secret is never shared with Muse
+- five fixed tools: wait for a question, answer it, say something, open one of six apps, storage status
+- no messages, contacts, files, clipboard or commands
+- what Muse sends is shown and spoken as words; it never reaches the tool router or the local brain
+- never use Tailscale Funnel for it: that would publish it to the internet
+
 ## Confirmation
 
 Read-only tools normally require no extra confirmation. State-changing/destructive actions should be registered as `confirmation: 'required'` and the UI should show the exact intended change before execution.
