@@ -58,7 +58,8 @@ Expo SDK 54 / RN 0.81 app, package `com.app.localjarviscoach`, one screen (no ta
   - Superseded by the final build below.
 - EAS build `f476851a` on 5cc54dc: BUILD SUCCESSFUL in 11m 9s, 0 Kotlin errors (superseded).
 - **Crash on every command: cause confirmed by the owner's crash report (27 December 2026).** react-native-skia 2.2.12 `<TextPath>` counts bytes, not glyphs; "·" in the Core readouts made it throw on the UI thread. Replaced by `lib/core/circleText.ts`. Every build up to and including `b70a1463` has this fault. The fix is **NOT RUN** on the phone.
-- **Latest EAS build `b70a1463` on e149d63** (Muse link over Tailscale, plus everything below; expires 2027-01-08): **FINISHED**. Phone gates and the Muse connection are **NOT RUN**.
+- **Latest EAS build `bd3ae382` on 1e9e923** (Core crash fix; expires 2027-01-10): **FINISHED**. Not yet run on the phone.
+- Superseded: EAS build `b70a1463` on e149d63 (Muse link over Tailscale, plus everything below; expires 2027-01-08): **FINISHED**. Phone gates and the Muse connection are **NOT RUN**.
 - Superseded: EAS build `e4c6170a` on ca47530 (microphone restored, crash recovery, key persistence, current cloud models; expires 2027-01-07): **FINISHED**. Not yet run on the phone; the crash cause is still inferred from code.
 - EAS build `773c508a` on fbe40e8 (streamed replies, home brain over Tailscale, conversation mode, speed meter; artifact expires 2027-01-05): **FINISHED**, no build error. Earlier APK links expire after 14 days; the setup script keeps a copy on the phone. Not yet run on the phone.
 - **Final EAS build `2fde9273` on 630b766** (everything in this report, including Talk over JARVIS): **BUILD SUCCESSFUL**, 0 Kotlin errors.
