@@ -1,38 +1,52 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Lets Muse talk to JARVIS on this phone, privately, over Tailscale.
 #   bash <(curl -fsSL https://raw.githubusercontent.com/OgSmiley1/jarvis-rog/feat/core-face-freeapis/termux/muse-link.sh)
-# Turn it off: bash ~/jarvis-rog/termux/muse-link.sh off
+# Run it again after the phone restarts.
+# Turn it off: bash ~/jarvis-muse/termux/muse-link.sh off
 set -euo pipefail
 BRANCH="feat/core-face-freeapis"
-REPO="$HOME/jarvis-rog"
+# Its own folder, so an older or edited ~/jarvis-rog is never touched.
+REPO="$HOME/jarvis-muse"
+OLD="$HOME/jarvis-rog/termux"
 ENV_FILE="$REPO/termux/.env"
 
 if [ "${1:-}" = "off" ]; then
-  [ -f "$ENV_FILE" ] && sed -i '/^JARVIS_MUSE_TOKEN=/d' "$ENV_FILE"
+  [ -f "$ENV_FILE" ] || { echo "The Muse link is not set up."; exit 0; }
+  sed -i '/^JARVIS_MUSE_TOKEN=/d' "$ENV_FILE"
   bash "$REPO/termux/stop.sh"
+  sleep 1
   bash "$REPO/termux/start.sh"
   echo "Muse link is off. The old Muse token no longer works."
   exit 0
 fi
 
-command -v git >/dev/null 2>&1 || pkg install -y git
+for tool in git python curl; do
+  command -v "$tool" >/dev/null 2>&1 || pkg install -y "$tool"
+done
+
+echo "Getting the Muse link..."
 if [ -d "$REPO/.git" ]; then
-  git -C "$REPO" fetch -q origin "$BRANCH"
-  git -C "$REPO" checkout -q "$BRANCH" && git -C "$REPO" merge -q --ff-only FETCH_HEAD || {
-    echo "FAIL: $REPO has changes of its own, so I left it alone. Send this line to Claude."
-    exit 2
-  }
+  git -C "$REPO" fetch -q --depth 1 origin "$BRANCH"
+  git -C "$REPO" reset -q --hard FETCH_HEAD
 else
   git clone -q --depth 1 -b "$BRANCH" https://github.com/OgSmiley1/jarvis-rog.git "$REPO"
 fi
 
-if [ ! -f "$ENV_FILE" ] || [ ! -f "$REPO/termux/.venv/bin/activate" ]; then
-  bash "$REPO/termux/install.sh"
+# The bridge needs nothing but Python itself.
+[ -f "$REPO/termux/.venv/bin/activate" ] || python -m venv --without-pip "$REPO/termux/.venv"
+umask 077
+touch "$ENV_FILE"
+if ! grep -q '^JARVIS_IPC_SECRET=.' "$ENV_FILE"; then
+  # Keep the secret JARVIS already knows, if the older bridge was set up.
+  KNOWN="$(sed -n 's/^JARVIS_IPC_SECRET=//p' "$OLD/.env" 2>/dev/null | head -n 1 || true)"
+  printf 'JARVIS_IPC_SECRET=%s\n' "${KNOWN:-$(python -c 'import secrets; print(secrets.token_hex(32))')}" >> "$ENV_FILE"
 fi
-if ! grep -q '^JARVIS_MUSE_TOKEN=' "$ENV_FILE"; then
+if ! grep -q '^JARVIS_MUSE_TOKEN=.' "$ENV_FILE"; then
   printf 'JARVIS_MUSE_TOKEN=%s\n' "$(python -c 'import secrets; print(secrets.token_hex(32))')" >> "$ENV_FILE"
 fi
-chmod 600 "$ENV_FILE"
+
+# Only one bridge can use the port: stop the older one first.
+if [ -f "$OLD/runtime/jarvis.pid" ]; then bash "$OLD/stop.sh" || true; fi
 bash "$REPO/termux/stop.sh"
 sleep 1
 bash "$REPO/termux/start.sh"
@@ -76,6 +90,8 @@ $SECRET
 Connect to my phone's MCP server over my Tailscale network.
 URL: http://$IP:8766/mcp  (streamable HTTP)
 Header: Authorization: Bearer $TOKEN
+If you cannot add an MCP server, POST JSON-RPC to that URL yourself, for example:
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_for_question","arguments":{}}}
 Your computer must be on my Tailscale network first. If it is not, tell me and stop; do not use Funnel or any public tunnel.
 Save the token as a secret and never show it. Then:
 - call say_to_owner with "Muse is connected."
