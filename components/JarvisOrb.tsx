@@ -4,7 +4,7 @@ import { Canvas, Circle, DashPathEffect, Group, RadialGradient, useClock, vec } 
 import type { HudState } from '@/lib/hud/hudState';
 import { CORE_PRESETS, REFERENCE_SIZE, adjustParams, interactionFor, readoutFor, type CoreActivity } from '@/lib/core/CorePresets';
 import { useCoreController } from '@/lib/core/useCoreController';
-import { CoreErrorBoundary } from './CoreErrorBoundary';
+import { CoreErrorBoundary, FallbackCore } from './CoreErrorBoundary';
 import { CORE_RED, CORE_TEAL, DottedRings, Hub, RadialSpokes, Readouts, Sweep, TealArcs, WarpParticles, staticRingRadii } from './core-layers';
 
 /** Kept as an alias so existing imports of `OrbState` continue to resolve. */
@@ -47,6 +47,7 @@ export function JarvisOrb({
   throttled = false,
   activity = 'none',
   speechLevel,
+  plain = false,
 }: {
   state: OrbState;
   /** Measured microphone level, 0..1 (swells the hub while listening). */
@@ -76,6 +77,8 @@ export function JarvisOrb({
   activity?: CoreActivity;
   /** Measured loudness of the voice now playing (neural voice); null when unmeasurable. */
   speechLevel?: () => number | null;
+  /** The animated Core crashed this version once: draw the plain one, no Skia. */
+  plain?: boolean;
 }) {
   const [reducedMotion, setReducedMotion] = useState(false);
   const [lowPower, setLowPower] = useState(false);
@@ -110,7 +113,9 @@ export function JarvisOrb({
   const still = reducedMotion || lowPower || hidden;
   const c = size / 2;
 
-  const canvas = still ? (
+  const canvas = plain ? (
+    <FallbackCore size={size} state={state} />
+  ) : still ? (
     <StaticCore size={size} interaction={interaction} offline={offline} throttled={throttled} activity={activity} />
   ) : (
     <LiveCore

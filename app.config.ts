@@ -12,7 +12,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   newArchEnabled: true,
   android: {
     package: 'com.app.localjarviscoach',
-    versionCode: 2026122601,
+    versionCode: 2026122701,
     permissions: [
       'INTERNET',
       'RECORD_AUDIO',

@@ -7,12 +7,16 @@ export interface CrashReport {
   summary: string;
   /** False when the evidence points somewhere other than the on-phone brain. */
   brainSuspect: boolean;
+  /** The animated Core's drawing engine threw. */
+  faceSuspect: boolean;
   /** Full text for sharing: Android's reason plus the stack trace. */
   text: string;
 }
 
 const SEEN_KEY = 'jarvis.lastCrashSeen.v1';
 const CRASHES = new Set(['CRASH', 'CRASH_NATIVE', 'ANR', 'LOW_MEMORY', 'INITIALIZATION_FAILURE', 'EXCESSIVE_RESOURCE_USAGE']);
+
+const FACE = /ContainerNative|rnskia|RNSkia|text path/i;
 
 export function isCrash(exit: ProcessExit | null): exit is ProcessExit {
   return exit !== null && CRASHES.has(exit.reason);
@@ -22,6 +26,7 @@ export function summarizeExit(exit: ProcessExit): string {
   const detail = `${exit.stack}\n${exit.description}`;
   if (exit.reason === 'LOW_MEMORY') return 'Android closed JARVIS because the phone ran out of memory.';
   if (exit.reason === 'ANR') return 'JARVIS froze and Android closed it.';
+  if (FACE.test(detail)) return 'The animated Core crashed while drawing.';
   if (/ForegroundService/.test(detail)) return 'The microphone service was refused by Android.';
   if (/rnllama|ggml|llama_/.test(detail)) return 'The on-phone brain crashed.';
   if (/audioapi|oboe/i.test(detail)) return 'The audio engine crashed.';
@@ -31,7 +36,8 @@ export function summarizeExit(exit: ProcessExit): string {
 
 export function buildCrashReport(exit: ProcessExit, appVersion: string): CrashReport {
   const summary = summarizeExit(exit);
-  const elsewhere = exit.reason === 'CRASH' || /ForegroundService|audioapi|oboe|executorch/i.test(`${exit.stack}\n${exit.description}`);
+  const faceSuspect = FACE.test(`${exit.stack}\n${exit.description}`);
+  const elsewhere = faceSuspect || exit.reason === 'CRASH' || /ForegroundService|audioapi|oboe|executorch/i.test(`${exit.stack}\n${exit.description}`);
   const brainSuspect = /rnllama|ggml|llama_/.test(exit.stack) || !elsewhere;
   const text = [
     `JARVIS ${appVersion} · ${new Date(exit.at).toISOString()}`,
@@ -41,7 +47,7 @@ export function buildCrashReport(exit: ProcessExit, appVersion: string): CrashRe
     exit.description,
     exit.stack,
   ].filter(Boolean).join('\n');
-  return { at: exit.at, summary, brainSuspect, text };
+  return { at: exit.at, summary, brainSuspect, faceSuspect, text };
 }
 
 /** The last run's crash, once: null when it ended normally or was already reported. */

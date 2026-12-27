@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Circle, DashPathEffect, Group, Path, RadialGradient, Skia, TextPath, matchFont, usePathValue, vec, type SkPath } from '@shopify/react-native-skia';
+import { Circle, DashPathEffect, Group, Path, RadialGradient, Skia, TextBlob, matchFont, usePathValue, vec, type SkPath } from '@shopify/react-native-skia';
 import { useDerivedValue, type SharedValue } from 'react-native-reanimated';
 import {
   BURST_PARTICLES,
@@ -14,6 +14,7 @@ import {
   streaksAt,
   type CoreParams,
 } from '@/lib/core/CorePresets';
+import { glyphsOnCircle } from '@/lib/core/circleText';
 import type { CoreController } from '@/lib/core/useCoreController';
 
 /**
@@ -212,22 +213,26 @@ export function WarpParticles({ c, size, core, clock }: LayerProps) {
 
 export function Readouts({ c, size, core, text }: LayerProps & { text: string }) {
   const r = size * 0.335;
-  const font = useMemo(() => {
+  // Never <TextPath>: see lib/core/circleText.ts.
+  const blob = useMemo(() => {
     try {
-      return matchFont({ fontFamily: 'monospace', fontSize: Math.max(8, size * 0.028), fontWeight: 'bold' });
+      const font = matchFont({ fontFamily: 'monospace', fontSize: Math.max(8, size * 0.028), fontWeight: 'bold' });
+      const ids = font.getGlyphIDs(text.repeat(3));
+      const placed = glyphsOnCircle(ids, font.getGlyphWidths(ids), c, r);
+      if (!placed.length) return null;
+      return Skia.TextBlob.MakeFromRSXformGlyphs(
+        placed.map((p) => p.glyph),
+        placed.map((p) => Skia.RSXform(p.scos, p.ssin, p.tx, p.ty)),
+        font,
+      );
     } catch {
       return null;
     }
-  }, [size]);
-  const circle = useMemo(() => {
-    const p = Skia.Path.Make();
-    p.addCircle(c, c, r);
-    return p;
-  }, [c, r]);
-  if (!font || !text) return null;
+  }, [size, text, c, r]);
+  if (!blob) return null;
   return (
     <Group opacity={core.thinking}>
-      <TextPath path={circle} font={font} text={text.repeat(3)} color={CORE_RED} />
+      <TextBlob blob={blob} x={0} y={0} color={CORE_RED} />
     </Group>
   );
 }

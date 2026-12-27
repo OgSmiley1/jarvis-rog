@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { readLastCrash, type CrashReport } from '@/lib/device/crashReport';
+import { startFaceGuard } from '@/lib/core/faceGuard';
 import { guardLevel, startGuard } from '@/lib/inference/crashGuard';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import type { CompletionMessage, IntelligenceMode, ModelRuntimeState, RuntimeMetrics } from '@/lib/inference/types';
@@ -149,6 +150,8 @@ type ContextValue = {
   cloudReady: boolean;
   /** Set once, on the launch after a crash. */
   lastCrash: CrashReport | null;
+  /** The animated Core crashed this version: draw the plain one. */
+  plainCore: boolean;
   saveCloudKey: (id: CloudProviderId, key: string) => Promise<void>;
   removeCloudKey: (id: CloudProviderId) => Promise<void>;
   /**
@@ -184,6 +187,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   const [activeRuntimePlan, setActiveRuntimePlan] = useState<RuntimePlan | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderId[]>([]);
   const [lastCrash, setLastCrash] = useState<CrashReport | null>(null);
+  const [plainCore, setPlainCore] = useState(false);
   // The newest settings and an ordered line of saves. Two changes made close
   // together (a key saved while the brain finishes loading) each build on the
   // other instead of the later one writing an old copy back.
@@ -246,6 +250,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     void (async () => {
       const report = await readLastCrash(APP_VERSION);
+      setPlainCore(await startFaceGuard(APP_VERSION, report?.faceSuspect ?? false));
       const guard = await startGuard(APP_VERSION, report?.brainSuspect ?? false);
       if (report) {
         setLastCrash(report);
@@ -852,6 +857,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     cloudProviders,
     cloudReady,
     lastCrash,
+    plainCore,
     saveCloudKey,
     removeCloudKey,
     ask,
@@ -863,7 +869,7 @@ export function JarvisProvider({ children }: PropsWithChildren) {
     setProjectStepStatus,
   }), [
     ready, initError, settings, modelState, memories, projects, activeProject, lastMetrics,
-    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, lastCrash, saveCloudKey, removeCloudKey, ask, stopGeneration,
+    powerReading, activeRuntimePlan, updateSettings, refresh, loadModel, unloadModel, validateModel, installRecommendedModel, brainDownload, permanentStorage, requestPermanentStorage, cloudProviders, cloudReady, lastCrash, plainCore, saveCloudKey, removeCloudKey, ask, stopGeneration,
     saveMemory, createProject, setProjectStatus, addProjectStep, setProjectStepStatus,
   ]);
 

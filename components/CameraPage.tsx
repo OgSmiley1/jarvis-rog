@@ -16,11 +16,13 @@ export function CameraPage({
   level,
   onOrbPress,
   arabic,
+  plainCore = false,
 }: {
   state: OrbState;
   level: number;
   onOrbPress: () => void;
   arabic: boolean;
+  plainCore?: boolean;
 }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<CameraType>('back');
@@ -93,7 +95,7 @@ export function CameraPage({
       </View>
 
       <View style={styles.corner}>
-        <JarvisOrb state={state} level={level} onPress={onOrbPress} size={112} compact />
+        <JarvisOrb state={state} level={level} onPress={onOrbPress} size={112} compact plain={plainCore} />
       </View>
     </View>
   );

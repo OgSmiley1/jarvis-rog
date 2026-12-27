@@ -976,11 +976,12 @@ export default function JarvisHud() {
     <SafeAreaView style={styles.screen}>
       {/* The main layer: the Core and nothing else. */}
       {page === 'camera' ? (
-        <CameraPage state={hud.state} level={voice.level} onOrbPress={toggleVoice} arabic={arabic} />
+        <CameraPage state={hud.state} level={voice.level} onOrbPress={toggleVoice} arabic={arabic} plainCore={jarvis.plainCore} />
       ) : (
         <View style={[styles.stage, showBrainCard && styles.stageWithCard]}>
           <JarvisOrb
             state={hud.state}
+            plain={jarvis.plainCore}
             level={voice.level}
             onPress={toggleVoice}
             onLongPress={() => setSheet('menu')}
